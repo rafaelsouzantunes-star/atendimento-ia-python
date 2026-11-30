@@ -5,13 +5,13 @@ Use [01-especificacao.md](01-especificacao.md) como fonte das regras de negócio
 ## Etapa 1 — API e fluxo em modo simulado
 
 - [x] **T01 — Criar a estrutura do projeto.** Inspecionar o workspace e criar ou adaptar a aplicação FastAPI, o ambiente de dependências e a rota `GET /health`. **Rastreio** RF-06, RNF-01. **Conclui quando** `/health` responde com o JSON previsto e `/docs` abre localmente.
-- [ ] **T02 — Definir o contrato HTTP.** Criar os modelos Pydantic e a rota `POST /api/v1/atendimentos`. Validar mensagem e UUID. Declarar exemplos e respostas 200, 404, 422 e 503. **Depende de** T01. **Rastreio** RF-01, RF-03, RNF-01. **Conclui quando** o esquema OpenAPI descreve a rota e entradas inválidas recebem 422.
-- [ ] **T03 — Implementar atendimento e memória em modo simulado.** Criar o serviço, o repositório e o provedor simulado. Entregar o fluxo completo, preservar o UUID nas continuações, isolar históricos e gravar apenas turnos concluídos. **Depende de** T02. **Rastreio** RF-01, RF-02, RF-04, RF-05, RNF-04. **Conclui quando** é possível iniciar e continuar uma conversa pelo Swagger e receber 404 com um UUID válido desconhecido.
+- [x] **T02 — Definir o contrato HTTP.** Criar os modelos Pydantic e a rota `POST /api/v1/atendimentos`. Validar mensagem e UUID. Declarar exemplos e respostas 200, 404, 422 e 503. **Depende de** T01. **Rastreio** RF-01, RF-03, RNF-01. **Conclui quando** o esquema OpenAPI descreve a rota e entradas inválidas recebem 422.
+- [x] **T03 — Implementar atendimento e memória em modo simulado.** Criar o serviço, o repositório e o provedor simulado. Entregar o fluxo completo, preservar o UUID nas continuações, isolar históricos e gravar apenas turnos concluídos. **Depende de** T02. **Rastreio** RF-01, RF-02, RF-04, RF-05, RNF-04. **Conclui quando** é possível iniciar e continuar uma conversa pelo Swagger e receber 404 com um UUID válido desconhecido.
 
 ## Etapa 2 — Provedor real e contêiner
 
-- [ ] **T04 — Integrar a OpenAI.** Criar o provedor com Responses API, validar a configuração na inicialização e aplicar o tratamento de falhas. Preparar `.env.example` com valores vazios para chave e modelo e incluir as regras de exclusão para o `.env` real. **Depende de** T03. **Rastreio** RF-04, RF-05, RNF-03. **Conclui quando** um cliente SDK substituto comprova a montagem do contexto e o retorno 503 sem alterar o histórico em caso de falha.
-- [ ] **T05 — Empacotar para Docker.** Criar `Dockerfile`, `compose.yaml` e `.dockerignore`. Publicar a porta local 8000, usar um worker e iniciar em modo simulado por padrão. **Depende de** T04. **Rastreio** RF-06, RNF-02, RNF-03. **Conclui quando** o Compose sobe sem `.env` e a API responde em `/health` e no Swagger.
+- [x] **T04 — Integrar a OpenAI.** Criar o provedor com Responses API, validar a configuração na inicialização e aplicar o tratamento de falhas. Preparar `.env.example` com valores vazios para chave e modelo e incluir as regras de exclusão para o `.env` real. **Depende de** T03. **Rastreio** RF-04, RF-05, RNF-03. **Conclui quando** um cliente SDK substituto comprova a montagem do contexto e o retorno 503 sem alterar o histórico em caso de falha.
+- [x] **T05 — Empacotar para Docker.** Criar `Dockerfile`, `compose.yaml` e `.dockerignore`. Publicar a porta local 8000, usar um worker e iniciar em modo simulado por padrão. **Depende de** T04. **Rastreio** RF-06, RNF-02, RNF-03. **Conclui quando** o Compose sobe sem `.env` e a API responde em `/health` e no Swagger.
 
 ## Etapa 3 — Testes e entrega
 
