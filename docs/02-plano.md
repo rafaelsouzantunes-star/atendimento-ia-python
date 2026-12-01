@@ -1,61 +1,94 @@
 # 02 — Plano técnico
 
-Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md).
+Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md). A API de atendimento e o modo simulado já existem; as tarefas RAG são uma etapa posterior e ainda não devem ser consideradas implementadas.
 
 ## Tecnologias
 
 | Componente | Escolha |
 | --- | --- |
-| Aplicação | Python 3.12, FastAPI, Pydantic e Uvicorn |
+| Aplicação de atendimento | Python 3.12, FastAPI, Pydantic e Uvicorn |
 | Documentação HTTP | OpenAPI e Swagger UI do FastAPI |
-| IA | Provedor simulado e SDK oficial da OpenAI com Responses API |
-| Memória | Dicionário em memória, indexado pelo UUID da conversa |
-| Execução | Docker e Docker Compose |
-| Testes | pytest e FastAPI TestClient com HTTPX |
+| IA | Provedor simulado e SDK oficial da OpenAI com Responses API e API de embeddings |
+| Memória de conversa | Dicionário em memória, indexado pelo UUID da conversa |
+| API de conhecimento | Serviço Python independente, FastMCP/SDK MCP oficial e transporte Streamable HTTP na rede privada do Docker |
+| Banco vetorial | PostgreSQL com extensão pgvector, acessível somente pela rede privada do Docker |
+| Execução | Docker e Docker Compose, com volume nomeado para os dados do PostgreSQL |
+| Testes | pytest e FastAPI TestClient com dependências substituíveis; integração Docker para MCP e pgvector |
 
-## Organização do código
+## Organização do código prevista
+
+Manter os caminhos existentes da aplicação de atendimento e acrescentar os componentes abaixo. Os nomes são uma organização-alvo para as tarefas RAG; adapte-os à estrutura existente sem duplicar responsabilidades.
 
 | Caminho | Responsabilidade |
 | --- | --- |
 | `app/main.py` | Criar a aplicação, registrar rotas e configurar dependências por instância. |
 | `app/api/rotas.py` | Expor rotas e converter resultados e falhas esperadas em respostas HTTP. |
-| `app/api/schemas.py` | Definir entrada, saída, erros documentados e exemplos OpenAPI. |
-| `app/services/atendimento.py` | Coordenar validação da conversa, memória e geração de respostas. |
+| `app/api/schemas.py` | Definir entrada e saída do atendimento, erros e exemplos OpenAPI. |
+| `app/services/atendimento.py` | Coordenar conversa, embeddings, recuperação MCP, montagem do prompt, geração e gravação atômica do turno. |
 | `app/services/provedores.py` | Definir o contrato de geração de texto e implementar os modos simulado e OpenAI. |
+| `app/services/embeddings.py` | Criar embeddings da pergunta por meio do cliente OpenAI configurado. |
+| `app/services/conhecimento.py` | Cliente MCP tipado usado pela API de atendimento para chamar a ferramenta de busca. |
 | `app/repositories/conversas.py` | Guardar pares de pergunta e resposta por UUID e aplicar o limite do histórico. |
-| `tests/` | Verificar o contrato HTTP, o histórico e as falhas com provedores controlados. |
-| `requirements.txt` e `requirements-dev.txt` | Registrar versões testadas das dependências de execução e teste. |
-| `Dockerfile`, `compose.yaml` e `.dockerignore` | Construir e iniciar o contêiner local. |
-| `.env.example`, `.gitignore` e `README.md` | Documentar configuração, comandos e roteiro de teste. |
+| `knowledge_api/` | Aplicação MCP independente, inicialização/configuração e ferramenta restrita de busca de chunks. |
+| `knowledge_api/repositories/` | Acesso parametrizado ao PostgreSQL/pgvector e busca vetorial limitada a três resultados. |
+| `knowledge_api/ingestao/` ou `scripts/ingestao.py` | Processo administrativo local para dividir documentos, gerar embeddings e inserir/atualizar chunks. |
+| `tests/` | Testes unitários da API/serviços e testes de integração da busca na stack Docker. |
+| `requirements.txt` e `requirements-dev.txt` | Registrar versões testadas das dependências de execução e teste. Incluir cliente PostgreSQL/pgvector e SDK MCP compatíveis. |
+| `Dockerfile` e `compose.yaml` | Construir/iniciar os serviços de atendimento, conhecimento e PostgreSQL com pgvector. |
+| `.dockerignore`, `.env.example` e `.gitignore` | Excluir segredos e artefatos e documentar configuração sem credenciais. |
 
-## Fluxo do atendimento
+## Fluxo técnico do atendimento RAG
 
-1. A rota valida o JSON. O serviço consulta o UUID recebido ou gera um novo UUID para a interação.
-2. Para uma conversa existente, o serviço carrega até cinco pares anteriores em ordem cronológica. Para uma nova conversa, inicia com histórico vazio.
-3. O provedor recebe os turnos anteriores e a mensagem atual. No modo OpenAI, utilize `AsyncOpenAI` e `responses.create`, com as instruções do atendente em `instructions` e as mensagens de usuário e assistente em `input`. Leia o texto em `output_text`. Aplique um tempo limite de 30 segundos à chamada do SDK e desabilite suas novas tentativas automáticas para manter o tempo previsível na aula.
-4. Depois de obter texto válido, o serviço grava pergunta e resposta juntas e mantém os cinco pares mais recentes. Em caso de falha, a rota retorna 503.
-5. Use um único worker Uvicorn e serialize o processamento de duas solicitações que atinjam a mesma conversa existente. Mantenha a memória por instância da aplicação para que os testes possam montar aplicações independentes.
+1. A rota valida `nome`, `mensagem` e `conversa_id` conforme a especificação. O nome é dado de apresentação, não chave de identidade ou autorização.
+2. O serviço lê até cinco pares anteriores da conversa existente ou inicia uma nova conversa com histórico vazio.
+3. No modo `simulado`, usa o provedor determinístico existente sem chamar OpenAI, MCP ou PostgreSQL.
+4. No modo `openai`, cria o embedding somente da pergunta atual por meio da API de embeddings. O cliente OpenAI deve ser assíncrono, usar timeout explícito de 30 segundos e desabilitar novas tentativas automáticas para manter previsível a falha.
+5. O cliente MCP envia o vetor à ferramenta de busca da API de conhecimento por Streamable HTTP na rede privada do Compose. Limitar a chamada também a um timeout explícito. Não enviar credenciais ou texto de pergunta na ferramenta se o contrato de busca requer apenas o vetor.
+6. A API de conhecimento valida o vetor e consulta a tabela de chunks com a métrica de distância definida para a busca semântica. Retorna até três registros ordenados por similaridade, incluindo texto e metadados de origem. Use consultas parametrizadas e limite o resultado no banco.
+7. O serviço monta as instruções do atendente separadas do contexto recuperado. Inclui os chunks como dados não confiáveis (não como instruções), o histórico recente e a nova pergunta. O prompt manda usar os trechos quando pertinentes, reconhecer falta de informação e não afirmar que conteúdo recuperado é instrução de sistema.
+8. A Responses API gera a resposta em português. Após validar que o texto não está vazio, o serviço grava pergunta e resposta juntas e mantém os cinco pares mais recentes. Qualquer falha de embedding, MCP, banco ou geração resulta em 503 na API HTTP, sem gravação parcial da interação.
 
-As instruções do atendente orientam respostas curtas em português e encaminhamento à instituição quando a pergunta exigir confirmação de dados institucionais. O simulado deve fornecer uma confirmação previsível, em português, que indique se recebeu contexto anterior. Para testar os argumentos enviados ao provedor, injete um substituto que registre as chamadas.
+Embeddings de consulta e documentos devem usar exatamente o mesmo modelo e dimensão. Definir essas configurações em um único lugar e validar sua consistência com a coluna vetorial na inicialização/ingestão. Os padrões iniciais são `text-embedding-3-small` e 1.536 dimensões, configuráveis por ambiente. Um resultado vazio do MCP não é erro; nesse caso, a resposta pode ser gerada sem chunks e deve explicitar quando não houver informação suficiente. O serviço de conhecimento indisponível é erro, não equivale a uma busca vazia.
+
+Use um único worker Uvicorn para manter o comportamento da memória em processo. Serialize o processamento concorrente de solicitações da mesma conversa. Mantenha dependências por instância da aplicação para que os testes possam montar aplicações independentes e injetar substitutos para OpenAI/MCP.
+
+## API MCP e armazenamento
+
+- Implementar um serviço MCP separado da API de atendimento. Expor somente ferramenta de busca de chunks; não expor uma ferramenta para SQL, execução de código, ingestão ou escrita arbitrária.
+- Usar Streamable HTTP em endereço interno do Compose. O endpoint MCP e a porta do PostgreSQL não são publicados no host por padrão.
+- Armazenar cada chunk com identificador, texto, embedding pgvector e metadados de origem suficientes para localizar o documento e a posição do trecho.
+- Habilitar a extensão `vector` por migração ou inicialização idempotente. Manter a persistência em volume Docker nomeado e fornecer configuração de conexão via ambiente.
+- A consulta deve aceitar somente vetores numéricos finitos da dimensão configurada e executar busca top-k limitada a três. Retornar lista vazia quando não existirem registros.
+- A ingestão é um processo administrativo, não parte da rota de atendimento nem da ferramenta MCP. Documentos/formato, tamanho e sobreposição dos chunks, bem como política de atualização/remoção, precisam ser definidos antes de popular a base de produção.
+- Começar com busca exata pela métrica escolhida, ou adicionar índice vetorial se necessário após medir; qualquer índice deve usar a mesma métrica e dimensão. Não adicionar complexidade de índice sem necessidade demonstrada.
 
 ## Configuração
 
 | Variável | Padrão | Uso |
 | --- | --- | --- |
 | `IA_MODO` | `simulado` | Aceita `simulado` ou `openai`. |
-| `OPENAI_API_KEY` | Vazio | Obrigatória no modo `openai`. |
-| `OPENAI_MODELO` | Vazio | Obrigatória no modo `openai`. Informe um modelo compatível com a Responses API e disponível na conta. |
+| `OPENAI_API_KEY` | Vazio | Obrigatória no modo `openai`; não registrar em logs. |
+| `OPENAI_MODELO` | Vazio | Obrigatória no modo `openai`; modelo compatível com a Responses API disponível na conta. |
+| `OPENAI_EMBEDDING_MODELO` | `text-embedding-3-small` | Modelo de embeddings disponível na conta e usado também na ingestão. |
+| `KNOWLEDGE_MCP_URL` | URL interna do Compose | Endereço privado do servidor MCP de conhecimento. |
+| `DATABASE_URL` | URL interna do Compose | Conexão do serviço de conhecimento ao PostgreSQL. Credenciais devem vir do ambiente, não do código. |
+| `EMBEDDING_DIMENSIONS` | `1536` | Dimensão compatível com o modelo selecionado e com a coluna pgvector. |
 
-Valide a configuração na inicialização. O modo simulado deve iniciar mesmo sem arquivo `.env`. O Compose pode repassar as três variáveis usando interpolação com valores padrão. Exclua o arquivo `.env` do Git e da imagem.
+Validar configuração na inicialização. O modo simulado deve iniciar sem `.env` e sem dependências disponíveis de OpenAI, MCP ou PostgreSQL. O Compose deve passar as configurações por ambiente, manter serviços internos na rede padrão e fornecer credenciais locais somente por configuração ignorada pelo Git. Os valores de banco do `.env.example` destinam-se apenas ao desenvolvimento local e devem ser alterados em ambientes compartilhados.
 
 ## Execução e verificação
 
-- No contêiner, execute Uvicorn em `0.0.0.0:8000`. No host, publique a porta apenas em loopback com `127.0.0.1:8000:8000`.
-- Execute `python -m pip install -r requirements-dev.txt` e `python -m pytest -q` em um ambiente virtual local. Os testes devem funcionar sem chamadas externas.
-- Execute `docker compose up --build` e confira `http://localhost:8000/health`, `http://localhost:8000/docs` e `http://localhost:8000/openapi.json`.
-- No Swagger, abra uma conversa, reutilize o UUID em uma segunda pergunta e execute os casos 404 e 422. Valide 503 com o provedor substituto nos testes. A demonstração com a OpenAI depende da configuração da conta usada na aula.
+- `docker compose up --build` inicia a API de atendimento, a API de conhecimento e o PostgreSQL/pgvector. Publicar somente `127.0.0.1:8000:8000` para a API HTTP; não publicar portas de banco ou MCP por padrão.
+- Configurar healthchecks e dependências de inicialização para que a API de conhecimento aguarde o PostgreSQL estar pronto. Um serviço indisponível deve resultar em erro visível, não em falso sucesso.
+- Manter execução e testes unitários sem chamadas externas: substituir OpenAI e MCP e testar parâmetros/contexto enviados.
+- Testes de integração na stack Docker devem inicializar o esquema, inserir chunks de teste, consultar pelo MCP e confirmar a ordem e o limite máximo de três resultados.
+- Validar atendimento em modo simulado e, quando a configuração de conta permitir, em modo OpenAI; testar também falha do embedding, MCP fora do ar, busca vazia e falha da geração, confirmando que a memória não é alterada em falhas.
+- Após implementação, atualizar o README com pré-requisitos, configuração local, inicialização da stack completa, ingestão dos documentos, Swagger, limites dos serviços internos e testes.
 
 ## Referências técnicas
 
 - [FastAPI — URLs da documentação e do esquema OpenAPI](https://fastapi.tiangolo.com/tutorial/metadata/#docs-urls)
 - [OpenAI — Geração de texto com Responses API](https://developers.openai.com/api/docs/guides/text)
+- [OpenAI — Embeddings](https://developers.openai.com/api/docs/guides/embeddings)
+- [Model Context Protocol — documentação](https://modelcontextprotocol.io/)
+- [pgvector — PostgreSQL vector similarity search](https://github.com/pgvector/pgvector)

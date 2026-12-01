@@ -8,8 +8,13 @@ class AtendimentoRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
-                {"conversa_id": None, "mensagem": "O que e uma API REST?"},
                 {
+                    "nome": "Ana",
+                    "conversa_id": None,
+                    "mensagem": "O que é uma API REST?",
+                },
+                {
+                    "nome": "Ana",
                     "conversa_id": "5ac95013-8f19-4384-8356-bc9318df1ca0",
                     "mensagem": "Pode dar um exemplo em Python?",
                 },
@@ -17,11 +22,23 @@ class AtendimentoRequest(BaseModel):
         }
     )
 
+    nome: str = Field(
+        description="Nome informado pelo cliente, com entre 1 e 100 caracteres.",
+        examples=["Ana"],
+    )
     conversa_id: UUID | None = None
     mensagem: str = Field(
-        description="Pergunta do aluno, com entre 1 e 2000 caracteres.",
-        examples=["O que e uma API REST?"],
+        description="Pergunta do cliente, com entre 1 e 2000 caracteres.",
+        examples=["O que é uma API REST?"],
     )
+
+    @field_validator("nome")
+    @classmethod
+    def validar_nome(cls, nome: str) -> str:
+        nome = nome.strip()
+        if not nome or len(nome) > 100:
+            raise ValueError("O nome deve conter entre 1 e 100 caracteres.")
+        return nome
 
     @field_validator("mensagem")
     @classmethod

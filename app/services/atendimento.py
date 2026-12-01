@@ -2,6 +2,8 @@ import asyncio
 from uuid import UUID, uuid4
 
 from app.repositories.conversas import ConversaRepository
+from app.services.conhecimento import BuscadorConhecimento, FalhaConhecimento
+from app.services.embeddings import FalhaEmbedding, GeradorEmbedding
 from app.services.provedores import FalhaProvedor, ProvedorAtendimento
 
 
@@ -19,10 +21,14 @@ class AtendimentoService:
         repositorio: ConversaRepository,
         provedor: ProvedorAtendimento,
         modo: str,
+        embeddings: GeradorEmbedding | None = None,
+        conhecimento: BuscadorConhecimento | None = None,
     ) -> None:
         self.repositorio = repositorio
         self.provedor = provedor
         self.modo = modo
+        self.embeddings = embeddings
+        self.conhecimento = conhecimento
         self._locks: dict[UUID, asyncio.Lock] = {}
 
     def _lock_da_conversa(self, conversa_id: UUID) -> asyncio.Lock:
@@ -30,33 +36,47 @@ class AtendimentoService:
             self._locks[conversa_id] = asyncio.Lock()
         return self._locks[conversa_id]
 
-    async def atender(self, mensagem: str, conversa_id: UUID | None) -> tuple[UUID, str, str]:
-        if conversa_id is None:
-            novo_id = uuid4()
-            try:
-                resposta = await self.provedor.gerar(mensagem, [])
-            except FalhaProvedor as exc:
-                raise FalhaGeracao() from exc
-            if not resposta or not resposta.strip():
+    async def _gerar_resposta(
+        self,
+        nome: str,
+        mensagem: str,
+        historico: list[tuple[str, str]],
+    ) -> str:
+        chunks: list[dict[str, object]] = []
+        if self.modo == "openai":
+            if self.embeddings is None or self.conhecimento is None:
                 raise FalhaGeracao()
+            try:
+                embedding = await self.embeddings.criar(mensagem)
+                chunks = await self.conhecimento.buscar(embedding)
+            except (FalhaEmbedding, FalhaConhecimento) as exc:
+                raise FalhaGeracao() from exc
 
-            async with self._lock_da_conversa(novo_id):
-                self.repositorio.criar(novo_id)
-                self.repositorio.adicionar(novo_id, mensagem, resposta.strip())
-            return novo_id, resposta.strip(), self.modo
+        try:
+            resposta = await self.provedor.gerar(nome, mensagem, historico, chunks)
+        except FalhaProvedor as exc:
+            raise FalhaGeracao() from exc
+        if not resposta or not resposta.strip():
+            raise FalhaGeracao()
+        return resposta.strip()
 
-        async with self._lock_da_conversa(conversa_id):
-            if not self.repositorio.existe(conversa_id):
+    async def atender(
+        self,
+        nome: str,
+        mensagem: str,
+        conversa_id: UUID | None,
+    ) -> tuple[UUID, str, str]:
+        identificador = conversa_id or uuid4()
+        async with self._lock_da_conversa(identificador):
+            if conversa_id is not None and not self.repositorio.existe(identificador):
                 raise ConversaNaoEncontrada()
-
-            historico = self.repositorio.obter(conversa_id)
-            try:
-                resposta = await self.provedor.gerar(mensagem, historico)
-            except FalhaProvedor as exc:
-                raise FalhaGeracao() from exc
-            if not resposta or not resposta.strip():
-                raise FalhaGeracao()
-
-            resposta = resposta.strip()
-            self.repositorio.adicionar(conversa_id, mensagem, resposta)
-            return conversa_id, resposta, self.modo
+            historico = (
+                self.repositorio.obter(identificador)
+                if conversa_id is not None
+                else []
+            )
+            resposta = await self._gerar_resposta(nome, mensagem, historico)
+            if conversa_id is None:
+                self.repositorio.criar(identificador)
+            self.repositorio.adicionar(identificador, mensagem, resposta)
+            return identificador, resposta, self.modo

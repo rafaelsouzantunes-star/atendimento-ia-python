@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
 from app.repositories.conversas import ConversaRepository
+from app.services.conhecimento import FalhaConhecimento
+from app.services.embeddings import FalhaEmbedding
 from app.services.provedores import FalhaProvedor, ProvedorOpenAI
 
 
@@ -15,6 +17,8 @@ def test_openapi_descreve_atendimento():
 
     assert response.status_code == 200
     assert "/api/v1/atendimentos" in response.json()["paths"]
+    schema = response.json()["components"]["schemas"]["AtendimentoRequest"]
+    assert "nome" in schema["required"]
 
 
 def test_inicia_e_continua_conversa():
@@ -22,7 +26,7 @@ def test_inicia_e_continua_conversa():
 
     criado = client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "  O que e uma API REST?  "},
+        json={"nome": " Ana ", "mensagem": "  O que e uma API REST?  "},
     )
     assert criado.status_code == 200
     dados = criado.json()
@@ -32,6 +36,7 @@ def test_inicia_e_continua_conversa():
     continuado = client.post(
         "/api/v1/atendimentos",
         json={
+            "nome": "Ana",
             "conversa_id": dados["conversa_id"],
             "mensagem": "Pode dar um exemplo?",
         },
@@ -45,7 +50,7 @@ def test_uuid_desconhecido_retorna_404():
     client = TestClient(create_app())
     response = client.post(
         "/api/v1/atendimentos",
-        json={"conversa_id": str(uuid4()), "mensagem": "Oi"},
+        json={"nome": "Ana", "conversa_id": str(uuid4()), "mensagem": "Oi"},
     )
 
     assert response.status_code == 404
@@ -56,14 +61,22 @@ def test_entrada_invalida_retorna_422():
     client = TestClient(create_app())
 
     assert client.post("/api/v1/atendimentos", json={}).status_code == 422
-    assert client.post("/api/v1/atendimentos", json={"mensagem": "   "}).status_code == 422
     assert client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "a" * 2001},
+        json={"nome": " ", "mensagem": "Oi"},
     ).status_code == 422
     assert client.post(
         "/api/v1/atendimentos",
-        json={"conversa_id": "uuid-invalido", "mensagem": "Oi"},
+        json={"nome": "A" * 101, "mensagem": "Oi"},
+    ).status_code == 422
+    assert client.post("/api/v1/atendimentos", json={"mensagem": "   "}).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={"nome": "Ana", "mensagem": "a" * 2001},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={"nome": "Ana", "conversa_id": "uuid-invalido", "mensagem": "Oi"},
     ).status_code == 422
 
 
@@ -74,17 +87,18 @@ def test_historicos_sao_isolados_e_limitados_a_cinco_pares():
 
     primeira = client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "Pergunta A1"},
+        json={"nome": "Ana", "mensagem": "Pergunta A1"},
     ).json()
     segunda = client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "Pergunta B1"},
+        json={"nome": "Bia", "mensagem": "Pergunta B1"},
     ).json()
 
     for numero in range(2, 8):
         client.post(
             "/api/v1/atendimentos",
             json={
+                "nome": "Ana",
                 "conversa_id": primeira["conversa_id"],
                 "mensagem": f"Pergunta A{numero}",
             },
@@ -101,19 +115,29 @@ def test_falha_de_provedor_nao_grava_conversa():
     class ProvedorFalho:
         modo = "openai"
 
-        async def gerar(self, pergunta, historico):
+        async def gerar(self, nome, pergunta, historico, chunks):
             raise FalhaProvedor()
+
+    class EmbeddingFake:
+        async def criar(self, texto):
+            return [0.0] * 1536
+
+    class ConhecimentoFake:
+        async def buscar(self, embedding):
+            return []
 
     repositorio = ConversaRepository()
     app = create_app(
         ProvedorFalho(),
         repositorio,
         Settings(ia_modo="openai", openai_api_key="test-key", openai_modelo="gpt-6-luna"),
+        EmbeddingFake(),
+        ConhecimentoFake(),
     )
     client = TestClient(app)
     response = client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "Pergunta"},
+        json={"nome": "Ana", "mensagem": "Pergunta"},
     )
 
     assert response.status_code == 503
@@ -130,27 +154,38 @@ def test_falha_ao_continuar_preserva_historico():
         def __init__(self):
             self.chamadas = 0
 
-        async def gerar(self, pergunta, historico):
+        async def gerar(self, nome, pergunta, historico, chunks):
             self.chamadas += 1
             if self.chamadas == 2:
                 raise FalhaProvedor()
             return "Resposta inicial"
+
+    class EmbeddingFake:
+        async def criar(self, texto):
+            return [0.0] * 1536
+
+    class ConhecimentoFake:
+        async def buscar(self, embedding):
+            return []
 
     repositorio = ConversaRepository()
     app = create_app(
         ProvedorIntermitente(),
         repositorio,
         Settings(ia_modo="openai", openai_api_key="test-key", openai_modelo="gpt-6-luna"),
+        EmbeddingFake(),
+        ConhecimentoFake(),
     )
     client = TestClient(app)
     primeira = client.post(
         "/api/v1/atendimentos",
-        json={"mensagem": "Pergunta inicial"},
+        json={"nome": "Ana", "mensagem": "Pergunta inicial"},
     ).json()
 
     response = client.post(
         "/api/v1/atendimentos",
         json={
+            "nome": "Ana",
             "conversa_id": primeira["conversa_id"],
             "mensagem": "Pergunta seguinte",
         },
@@ -183,19 +218,171 @@ def test_provedor_openai_monta_contexto_na_ordem():
 
     resposta = asyncio.run(
         provedor.gerar(
+            "Ana",
             "Pergunta atual",
             [("Pergunta anterior", "Resposta anterior")],
+            [
+                {
+                    "id": 1,
+                    "content": "Conteúdo recuperado",
+                    "source": "curso.md",
+                    "chunk_index": 0,
+                    "similarity": 0.9,
+                }
+            ],
         )
     )
 
     assert resposta == "Resposta gerada"
     assert cliente.responses.arguments["model"] == "gpt-6-luna"
     assert cliente.responses.arguments["instructions"] == ProvedorOpenAI.instrucoes
-    assert cliente.responses.arguments["input"] == [
+    assert cliente.responses.arguments["input"][:2] == [
         {"role": "user", "content": "Pergunta anterior"},
         {"role": "assistant", "content": "Resposta anterior"},
-        {"role": "user", "content": "Pergunta atual"},
     ]
+    atual = cliente.responses.arguments["input"][2]["content"]
+    assert "Nome informado: Ana" in atual
+    assert "Conteúdo recuperado" in atual
+    assert "Pergunta atual" in atual
+
+
+def test_falha_de_embedding_nao_grava_conversa():
+    class Provedor:
+        modo = "openai"
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            raise AssertionError("A geração não deveria ser chamada.")
+
+    class EmbeddingFalho:
+        async def criar(self, texto):
+            raise FalhaEmbedding()
+
+    repositorio = ConversaRepository()
+    app = create_app(
+        Provedor(),
+        repositorio,
+        Settings(ia_modo="openai", openai_api_key="test-key", openai_modelo="modelo"),
+        EmbeddingFalho(),
+        object(),
+    )
+    response = TestClient(app).post(
+        "/api/v1/atendimentos",
+        json={"nome": "Ana", "mensagem": "Pergunta"},
+    )
+
+    assert response.status_code == 503
+    assert repositorio._historicos == {}
+
+
+def test_falha_mcp_ao_continuar_preserva_historico():
+    class Provedor:
+        modo = "openai"
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            return "Resposta inicial"
+
+    class EmbeddingFake:
+        async def criar(self, texto):
+            return [0.0] * 1536
+
+    class ConhecimentoIntermitente:
+        def __init__(self):
+            self.chamadas = 0
+
+        async def buscar(self, embedding):
+            self.chamadas += 1
+            if self.chamadas == 2:
+                raise FalhaConhecimento()
+            return []
+
+    repositorio = ConversaRepository()
+    app = create_app(
+        Provedor(),
+        repositorio,
+        Settings(ia_modo="openai", openai_api_key="test-key", openai_modelo="modelo"),
+        EmbeddingFake(),
+        ConhecimentoIntermitente(),
+    )
+    client = TestClient(app)
+    primeira = client.post(
+        "/api/v1/atendimentos",
+        json={"nome": "Ana", "mensagem": "Pergunta inicial"},
+    ).json()
+    response = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "nome": "Ana",
+            "conversa_id": primeira["conversa_id"],
+            "mensagem": "Pergunta seguinte",
+        },
+    )
+
+    assert response.status_code == 503
+    assert repositorio.obter(UUID(primeira["conversa_id"])) == [
+        ("Pergunta inicial", "Resposta inicial")
+    ]
+
+
+def test_rag_busca_e_passa_contexto_ao_provedor():
+    class Provedor:
+        modo = "openai"
+
+        def __init__(self):
+            self.arguments = None
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            self.arguments = (nome, pergunta, historico, chunks)
+            return "Resposta fundamentada"
+
+    class EmbeddingFake:
+        async def criar(self, texto):
+            assert texto == "Pergunta atual"
+            return [0.25] * 1536
+
+    class ConhecimentoFake:
+        async def buscar(self, embedding):
+            assert embedding == [0.25] * 1536
+            return [
+                {
+                    "id": 12,
+                    "content": "Trecho relevante",
+                    "source": "curso.md",
+                    "chunk_index": 2,
+                    "similarity": 0.91,
+                }
+            ]
+
+    provedor = Provedor()
+    app = create_app(
+        provedor,
+        settings=Settings(
+            ia_modo="openai",
+            openai_api_key="test-key",
+            openai_modelo="modelo",
+        ),
+        gerador_embedding=EmbeddingFake(),
+        buscador_conhecimento=ConhecimentoFake(),
+    )
+    response = TestClient(app).post(
+        "/api/v1/atendimentos",
+        json={"nome": "Ana", "mensagem": "Pergunta atual"},
+    )
+
+    assert response.status_code == 200
+    assert provedor.arguments == (
+        "Ana",
+        "Pergunta atual",
+        [],
+        [
+            {
+                "id": 12,
+                "content": "Trecho relevante",
+                "source": "curso.md",
+                "chunk_index": 2,
+                "similarity": 0.91,
+            }
+        ],
+    )
 
 
 def test_configuracao_openai_exige_chave_e_modelo():
