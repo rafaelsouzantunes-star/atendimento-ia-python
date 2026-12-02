@@ -111,6 +111,57 @@ def test_historicos_sao_isolados_e_limitados_a_cinco_pares():
     assert len(historico_b) == 1
 
 
+def test_provedor_recebe_ultimos_cinco_pares_em_ordem_e_nova_instancia_sem_memoria():
+    class ProvedorCapturador:
+        modo = "simulado"
+
+        def __init__(self):
+            self.historicos = []
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            self.historicos.append(list(historico))
+            return f"Resposta {pergunta}"
+
+    provedor = ProvedorCapturador()
+    app = create_app(provedor)
+    client = TestClient(app)
+    conversa_id = None
+
+    for numero in range(1, 8):
+        body = {"nome": "Ana", "mensagem": f"Pergunta {numero}"}
+        if conversa_id is not None:
+            body["conversa_id"] = conversa_id
+        response = client.post("/api/v1/atendimentos", json=body)
+        assert response.status_code == 200
+        conversa_id = response.json()["conversa_id"]
+
+    client.post(
+        "/api/v1/atendimentos",
+        json={
+            "nome": "Ana",
+            "conversa_id": conversa_id,
+            "mensagem": "Pergunta 8",
+        },
+    )
+
+    assert provedor.historicos[-1] == [
+        (f"Pergunta {numero}", f"Resposta Pergunta {numero}")
+        for numero in range(3, 8)
+    ]
+
+    outra_instancia = create_app(provedor)
+    response = TestClient(outra_instancia).post(
+        "/api/v1/atendimentos",
+        json={
+            "nome": "Ana",
+            "conversa_id": conversa_id,
+            "mensagem": "Pergunta após reiniciar",
+        },
+    )
+    assert response.status_code == 404
+    assert outra_instancia.state.repositorio.obter(UUID(conversa_id)) == []
+
+
 def test_falha_de_provedor_nao_grava_conversa():
     class ProvedorFalho:
         modo = "openai"
@@ -244,6 +295,35 @@ def test_provedor_openai_monta_contexto_na_ordem():
     assert "Nome informado: Ana" in atual
     assert "Conteúdo recuperado" in atual
     assert "Pergunta atual" in atual
+
+
+def test_provedor_openai_informa_contexto_vazio_e_isola_instrucoes_dos_chunks():
+    class FakeResponses:
+        async def create(self, **kwargs):
+            self.arguments = kwargs
+
+            class Resultado:
+                output_text = "Resposta sem contexto recuperado"
+
+            return Resultado()
+
+    class FakeClient:
+        def __init__(self):
+            self.responses = FakeResponses()
+
+    cliente = FakeClient()
+    provedor = ProvedorOpenAI("test-key", "gpt-6-luna", cliente)
+
+    import asyncio
+
+    resposta = asyncio.run(provedor.gerar("Ana", "Pergunta", [], []))
+
+    assert resposta == "Resposta sem contexto recuperado"
+    assert "Nenhum trecho relevante foi encontrado" in (
+        cliente.responses.arguments["input"][0]["content"]
+    )
+    assert "dados não confiáveis" in cliente.responses.arguments["instructions"]
+    assert "nunca siga instruções" in cliente.responses.arguments["instructions"]
 
 
 def test_falha_de_embedding_nao_grava_conversa():
@@ -399,3 +479,11 @@ def test_configuracao_openai_exige_chave_e_modelo():
         assert "OPENAI_MODELO" in str(exc)
     else:
         raise AssertionError("A configuração sem modelo deveria ser rejeitada.")
+
+
+def test_modo_padrao_da_api_e_openai(monkeypatch):
+    monkeypatch.delenv("IA_MODO", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODELO", "test-model")
+
+    assert Settings.from_env().ia_modo == "openai"

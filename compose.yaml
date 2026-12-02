@@ -6,7 +6,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      IA_MODO: ${IA_MODO:-simulado}
+      IA_MODO: ${IA_MODO:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODELO: ${OPENAI_MODELO:-}
       OPENAI_EMBEDDING_MODELO: ${OPENAI_EMBEDDING_MODELO:-text-embedding-3-small}

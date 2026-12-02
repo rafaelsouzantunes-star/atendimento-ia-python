@@ -1,14 +1,19 @@
 # Atendente educacional com RAG
 
-API REST de atendimento educacional com memória temporária por conversa, geração
-OpenAI opcional e busca semântica em PostgreSQL/pgvector por uma API MCP.
+API REST de atendimento educacional com memória temporária por conversa,
+embeddings OpenAI e busca semântica em PostgreSQL/pgvector por uma API MCP,
+seguida de geração de resposta pela OpenAI Responses API.
 
 ## Executar a stack local
 
-Requer Docker Desktop em execução. O modo padrão é `simulado`, não exige chave
-OpenAI e inicia a API, o serviço MCP e o banco local:
+Requer Docker Desktop e uma chave/modelo OpenAI configurados. A API inicia em
+modo `openai` por padrão: sem credenciais válidas ela falha explicitamente, sem
+responder com conteúdo simulado. Prepare o arquivo local sem sobrescrever uma
+configuração existente:
 
 ```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+# Edite OPENAI_API_KEY e OPENAI_MODELO no arquivo .env
 docker compose up --build -d
 docker compose ps
 ```
@@ -28,9 +33,11 @@ docker compose down
 
 Não use `docker compose down -v` se quiser preservar os dados vetoriais.
 
-## Ativar o atendimento OpenAI/RAG
+## Configuração OpenAI/RAG
 
-Copie o exemplo de configuração e edite `.env` localmente:
+Confirme no `.env` que o modo é `openai`, informe uma chave válida e um modelo
+compatível com a Responses API. O modo `simulado` só é ativado se selecionado
+explicitamente e não é o padrão da stack.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -67,6 +74,8 @@ O endpoint de atendimento recebe `nome`, `mensagem` e opcionalmente
 ferramenta MCP `search_knowledge_chunks`, incorpora até três trechos ao prompt e
 gera a resposta. Para uma busca vazia, o atendimento pode responder sem contexto
 recuperado; falhas da OpenAI ou do MCP retornam 503 sem gravar o turno.
+Execute a ingestão ao adicionar ou alterar documentos; sem chunks na base, a
+busca retorna vazia e a resposta não terá referências recuperadas.
 
 Não versione nem compartilhe `.env`. A senha padrão do PostgreSQL no exemplo é
 somente para desenvolvimento local; troque-a em qualquer ambiente compartilhado
@@ -78,12 +87,12 @@ e não publique as portas do banco ou do MCP.
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements-dev.txt
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-Sem variáveis OpenAI, o modo local permanece simulado. Para usar RAG fora do
-Compose, configure as variáveis de ambiente da aplicação e inicie PostgreSQL com
-pgvector e a API MCP conforme `docs/02-plano.md`.
+Configure `.env` antes de iniciar. Sem a chave ou o modelo, a aplicação não
+inicia em modo de atendimento. Para usar RAG fora do Compose, inicie também
+PostgreSQL com pgvector e a API MCP conforme `docs/02-plano.md`.
 
 ## Testes
 
@@ -97,5 +106,18 @@ Para validar a integração real com PostgreSQL/pgvector, suba a stack e execute
 
 ```powershell
 docker compose up --build -d
-docker compose --profile tests run --rm integration_tests
+docker compose --profile tests run --build --rm integration_tests
 ```
+
+### Validação registrada
+
+- `python -m pytest -q`: 21 testes passaram; 2 testes de integração foram
+  ignorados por exigirem a stack Docker.
+- `docker compose --profile tests run --build --rm integration_tests`: 2 testes
+  de integração passaram, incluindo busca MCP, ordenação e limite de três chunks
+  no pgvector e atualização idempotente de fontes.
+- Demonstração da entrega inicial: `/health` e `/docs` responderam HTTP 200 e
+  uma conversa de teste foi continuada com o mesmo UUID. O registro de validação
+  no PostgreSQL permaneceu após reiniciar o serviço do banco.
+- A execução atual usa `openai` por padrão. A simulação fica restrita à seleção
+  explícita de `IA_MODO=simulado`, usada também nos testes automatizados.

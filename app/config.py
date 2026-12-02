@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    ia_modo: str = "simulado"
+    ia_modo: str = "openai"
     openai_api_key: str = ""
     openai_modelo: str = ""
     openai_embedding_modelo: str = "text-embedding-3-small"
@@ -14,7 +14,7 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         settings = cls(
-            ia_modo=os.getenv("IA_MODO", "simulado").strip().lower(),
+            ia_modo=os.getenv("IA_MODO", "openai").strip().lower(),
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
             openai_modelo=os.getenv("OPENAI_MODELO", "").strip(),
             openai_embedding_modelo=os.getenv(

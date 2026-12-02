@@ -11,7 +11,8 @@ Construir uma API REST em Python que receba uma pergunta e o nome informado pelo
 - Busca semântica em trechos de conhecimento armazenados em PostgreSQL com pgvector.
 - API de conhecimento que oferece recuperação de trechos por MCP, acessível somente pela rede interna do Docker.
 - Geração de embeddings e respostas por meio da OpenAI no modo `openai`.
-- Modo `simulado` para executar e testar o atendimento sem credenciais ou chamadas externas.
+- Modo `openai` como padrão do atendimento, usando embeddings, busca MCP e Responses API.
+- Modo `simulado` apenas quando selecionado explicitamente para testes locais, sem fallback automático se faltar configuração OpenAI.
 - Swagger UI, OpenAPI e execução local em Docker Compose.
 
 O nome informado identifica a pessoa na interação e pode ser usado para personalizar a saudação; não é autenticação nem identificador único. O UUID continua sendo o identificador da conversa. A memória de conversa permanece temporária e não é persistida no PostgreSQL. A base vetorial guarda apenas conhecimento preparado para consulta, não perguntas, respostas ou histórico dos clientes.
@@ -28,7 +29,7 @@ O nome informado identifica a pessoa na interação e pode ser usado para person
 
 O embedding de consulta e os embeddings gravados para os chunks devem usar o mesmo modelo e a mesma dimensão. A API de conhecimento não chama a OpenAI para a consulta: recebe o vetor da API de atendimento e realiza apenas a busca vetorial. O MCP expõe uma operação de consulta, não acesso SQL arbitrário nem operações públicas de escrita.
 
-O modo `simulado` não chama OpenAI, MCP ou PostgreSQL; ele mantém o fluxo local de conversa e retorna uma resposta determinística identificada como simulação. Assim, os testes unitários e o início básico da aplicação não dependem de rede ou credenciais.
+O modo padrão `openai` exige chave e modelo configurados. Se a configuração estiver ausente, a aplicação falha na inicialização em vez de responder como se tivesse consultado a base. O modo `simulado`, quando selecionado explicitamente, não chama OpenAI, MCP ou PostgreSQL e serve somente para testes locais determinísticos.
 
 ## Requisitos e critérios de aceitação
 
@@ -37,7 +38,7 @@ O modo `simulado` não chama OpenAI, MCP ou PostgreSQL; ele mantém o fluxo loca
 | RF-01 | Iniciar conversa | Dado `nome` e uma mensagem válida sem identificador, a API retorna HTTP 200 com um novo UUID e uma resposta em português. |
 | RF-02 | Continuar conversa | Dado o UUID de uma conversa existente, a API retorna o mesmo UUID e fornece ao provedor até cinco pares anteriores de pergunta e resposta dessa conversa, do mais antigo ao mais recente, seguidos pela interação atual. Duas conversas têm históricos independentes. Um UUID válido desconhecido retorna 404. |
 | RF-03 | Validar a entrada | `nome` é obrigatório, string não vazia após remover espaços e limitado a 100 caracteres. `mensagem` é obrigatória, string não vazia após remover espaços e limitada a 2.000 caracteres. Mensagem ou nome ausente, vazio, fora do limite, com tipo incorreto ou UUID inválido retorna 422. |
-| RF-04 | Gerar resposta | O modo `simulado` responde de forma determinística e identifica a simulação. No modo `openai`, a resposta considera o nome, o histórico recente, a pergunta atual e os chunks recuperados; é redigida em português e não apresenta como fato informação que não esteja sustentada pelo contexto ou pelo conhecimento geral pertinente. Dúvidas sobre informações institucionais específicas, como preços ou datas de turmas, devem receber orientação para confirmação com a instituição. |
+| RF-04 | Gerar resposta | O modo padrão `openai` cria embedding da pergunta, consulta a base de conhecimento e envia nome, histórico, pergunta e chunks pertinentes à Responses API. A resposta é redigida em português e não apresenta como fato informação que não esteja sustentada pelo contexto ou pelo conhecimento geral pertinente. Dúvidas sobre informações institucionais específicas, como preços ou datas de turmas, devem receber orientação para confirmação com a instituição. O modo `simulado` só é usado quando explicitamente selecionado para testes locais. |
 | RF-05 | Tratar falha de atendimento | Se a criação do embedding, a consulta MCP, a geração da resposta falhar, exceder o tempo limite ou devolver texto vazio, a API de atendimento retorna 503 com mensagem genérica. O histórico anterior permanece íntegro e a interação atual não é gravada. Uma conversa nova só é registrada após a primeira resposta bem-sucedida. |
 | RF-06 | Verificar serviço | `GET /health` retorna 200 e `{"status":"ok"}` quando a API de atendimento está de pé. Essa rota não consulta OpenAI, MCP ou banco de dados. |
 | RF-07 | Recuperar conhecimento | A ferramenta MCP recebe um vetor de consulta válido e retorna zero a três chunks ordenados por similaridade decrescente, com texto e metadados de origem. A busca é limitada à base de conhecimento e não executa consultas SQL fornecidas pelo cliente. |
@@ -64,7 +65,7 @@ O modo `simulado` não chama OpenAI, MCP ou PostgreSQL; ele mantém o fluxo loca
 }
 ```
 
-**Resposta ilustrativa do modo simulado**
+**Resposta ilustrativa somente para o modo simulado explicitamente selecionado**
 
 ```json
 {
@@ -84,7 +85,7 @@ O modo `simulado` não chama OpenAI, MCP ou PostgreSQL; ele mantém o fluxo loca
 }
 ```
 
-O nome é informado em cada solicitação e não é usado para localizar ou autorizar conversas. Use o UUID retornado para continuar a conversa; `conversa_id: null` abre uma nova conversa. Na resposta, `modo` é `simulado` ou `openai`. Os erros de negócio usam `{"detail":"Conversa não encontrada."}` para 404 e `{"detail":"Serviço de atendimento temporariamente indisponível."}` para 503. O 422 segue o formato de validação do FastAPI, com uma lista em `detail`.
+O nome é informado em cada solicitação e não é usado para localizar ou autorizar conversas. Use o UUID retornado para continuar a conversa; `conversa_id: null` abre uma nova conversa. Na resposta, `modo` identifica o modo explicitamente configurado; `openai` é o padrão e não há fallback para simulação em caso de falha. Os erros de negócio usam `{"detail":"Conversa não encontrada."}` para 404 e `{"detail":"Serviço de atendimento temporariamente indisponível."}` para 503. O 422 segue o formato de validação do FastAPI, com uma lista em `detail`.
 
 ## Contrato interno da API de conhecimento
 

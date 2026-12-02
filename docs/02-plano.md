@@ -1,6 +1,6 @@
 # 02 — Plano técnico
 
-Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md). A API de atendimento e o modo simulado já existem; as tarefas RAG são uma etapa posterior e ainda não devem ser consideradas implementadas.
+Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md). A API de atendimento, o modo OpenAI/RAG e a busca MCP já existem; OpenAI é o modo padrão, sem fallback silencioso para simulação.
 
 ## Tecnologias
 
@@ -8,7 +8,7 @@ Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem def
 | --- | --- |
 | Aplicação de atendimento | Python 3.12, FastAPI, Pydantic e Uvicorn |
 | Documentação HTTP | OpenAPI e Swagger UI do FastAPI |
-| IA | Provedor simulado e SDK oficial da OpenAI com Responses API e API de embeddings |
+| IA | SDK oficial da OpenAI com Responses API e API de embeddings; provedor simulado apenas para ativação explícita em testes |
 | Memória de conversa | Dicionário em memória, indexado pelo UUID da conversa |
 | API de conhecimento | Serviço Python independente, FastMCP/SDK MCP oficial e transporte Streamable HTTP na rede privada do Docker |
 | Banco vetorial | PostgreSQL com extensão pgvector, acessível somente pela rede privada do Docker |
@@ -25,7 +25,7 @@ Manter os caminhos existentes da aplicação de atendimento e acrescentar os com
 | `app/api/rotas.py` | Expor rotas e converter resultados e falhas esperadas em respostas HTTP. |
 | `app/api/schemas.py` | Definir entrada e saída do atendimento, erros e exemplos OpenAPI. |
 | `app/services/atendimento.py` | Coordenar conversa, embeddings, recuperação MCP, montagem do prompt, geração e gravação atômica do turno. |
-| `app/services/provedores.py` | Definir o contrato de geração de texto e implementar os modos simulado e OpenAI. |
+| `app/services/provedores.py` | Definir o contrato de geração de texto; usar OpenAI por padrão e manter simulação somente como modo explicitamente selecionado. |
 | `app/services/embeddings.py` | Criar embeddings da pergunta por meio do cliente OpenAI configurado. |
 | `app/services/conhecimento.py` | Cliente MCP tipado usado pela API de atendimento para chamar a ferramenta de busca. |
 | `app/repositories/conversas.py` | Guardar pares de pergunta e resposta por UUID e aplicar o limite do histórico. |
@@ -41,7 +41,7 @@ Manter os caminhos existentes da aplicação de atendimento e acrescentar os com
 
 1. A rota valida `nome`, `mensagem` e `conversa_id` conforme a especificação. O nome é dado de apresentação, não chave de identidade ou autorização.
 2. O serviço lê até cinco pares anteriores da conversa existente ou inicia uma nova conversa com histórico vazio.
-3. No modo `simulado`, usa o provedor determinístico existente sem chamar OpenAI, MCP ou PostgreSQL.
+3. O modo padrão é `openai`: não há fallback para o provedor simulado em falhas ou configuração incompleta. O modo simulado só é usado quando explicitamente selecionado em testes locais.
 4. No modo `openai`, cria o embedding somente da pergunta atual por meio da API de embeddings. O cliente OpenAI deve ser assíncrono, usar timeout explícito de 30 segundos e desabilitar novas tentativas automáticas para manter previsível a falha.
 5. O cliente MCP envia o vetor à ferramenta de busca da API de conhecimento por Streamable HTTP na rede privada do Compose. Limitar a chamada também a um timeout explícito. Não enviar credenciais ou texto de pergunta na ferramenta se o contrato de busca requer apenas o vetor.
 6. A API de conhecimento valida o vetor e consulta a tabela de chunks com a métrica de distância definida para a busca semântica. Retorna até três registros ordenados por similaridade, incluindo texto e metadados de origem. Use consultas parametrizadas e limite o resultado no banco.
@@ -66,7 +66,7 @@ Use um único worker Uvicorn para manter o comportamento da memória em processo
 
 | Variável | Padrão | Uso |
 | --- | --- | --- |
-| `IA_MODO` | `simulado` | Aceita `simulado` ou `openai`. |
+| `IA_MODO` | `openai` | Aceita `openai` ou, somente quando explicitamente selecionado, `simulado`. |
 | `OPENAI_API_KEY` | Vazio | Obrigatória no modo `openai`; não registrar em logs. |
 | `OPENAI_MODELO` | Vazio | Obrigatória no modo `openai`; modelo compatível com a Responses API disponível na conta. |
 | `OPENAI_EMBEDDING_MODELO` | `text-embedding-3-small` | Modelo de embeddings disponível na conta e usado também na ingestão. |
@@ -74,7 +74,7 @@ Use um único worker Uvicorn para manter o comportamento da memória em processo
 | `DATABASE_URL` | URL interna do Compose | Conexão do serviço de conhecimento ao PostgreSQL. Credenciais devem vir do ambiente, não do código. |
 | `EMBEDDING_DIMENSIONS` | `1536` | Dimensão compatível com o modelo selecionado e com a coluna pgvector. |
 
-Validar configuração na inicialização. O modo simulado deve iniciar sem `.env` e sem dependências disponíveis de OpenAI, MCP ou PostgreSQL. O Compose deve passar as configurações por ambiente, manter serviços internos na rede padrão e fornecer credenciais locais somente por configuração ignorada pelo Git. Os valores de banco do `.env.example` destinam-se apenas ao desenvolvimento local e devem ser alterados em ambientes compartilhados.
+Validar configuração na inicialização. O modo `openai` exige chave e modelo e falha claramente se estiverem ausentes; não responde com simulação em substituição. O modo simulado pode ser selecionado explicitamente em testes sem credenciais. O Compose deve passar as configurações por ambiente, manter serviços internos na rede padrão e fornecer credenciais locais somente por configuração ignorada pelo Git. Os valores de banco do `.env.example` destinam-se apenas ao desenvolvimento local e devem ser alterados em ambientes compartilhados.
 
 ## Execução e verificação
 
@@ -82,7 +82,7 @@ Validar configuração na inicialização. O modo simulado deve iniciar sem `.en
 - Configurar healthchecks e dependências de inicialização para que a API de conhecimento aguarde o PostgreSQL estar pronto. Um serviço indisponível deve resultar em erro visível, não em falso sucesso.
 - Manter execução e testes unitários sem chamadas externas: substituir OpenAI e MCP e testar parâmetros/contexto enviados.
 - Testes de integração na stack Docker devem inicializar o esquema, inserir chunks de teste, consultar pelo MCP e confirmar a ordem e o limite máximo de três resultados.
-- Validar atendimento em modo simulado e, quando a configuração de conta permitir, em modo OpenAI; testar também falha do embedding, MCP fora do ar, busca vazia e falha da geração, confirmando que a memória não é alterada em falhas.
+- Validar o atendimento OpenAI por padrão e, quando necessário, selecionar simulação apenas para testes locais; testar falha do embedding, MCP fora do ar, busca vazia e falha da geração, confirmando que a memória não é alterada em falhas.
 - Após implementação, atualizar o README com pré-requisitos, configuração local, inicialização da stack completa, ingestão dos documentos, Swagger, limites dos serviços internos e testes.
 
 ## Referências técnicas
