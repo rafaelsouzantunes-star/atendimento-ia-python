@@ -45,6 +45,7 @@ def criar_router(servico: AtendimentoService) -> APIRouter:
     async def atendimento(dados: AtendimentoRequest) -> AtendimentoResponse:
         try:
             conversa_id, resposta, modo = await servico.atender(
+                dados.usuario_id,
                 dados.nome,
                 dados.mensagem,
                 dados.conversa_id,

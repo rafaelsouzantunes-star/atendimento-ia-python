@@ -1,7 +1,10 @@
 import asyncio
 from uuid import UUID, uuid4
 
-from app.repositories.conversas import ConversaRepository
+from app.repositories.conversas import (
+    FalhaRepositorioConversas,
+    RepositorioConversas,
+)
 from app.services.conhecimento import BuscadorConhecimento, FalhaConhecimento
 from app.services.embeddings import FalhaEmbedding, GeradorEmbedding
 from app.services.provedores import FalhaProvedor, ProvedorAtendimento
@@ -18,7 +21,7 @@ class FalhaGeracao(Exception):
 class AtendimentoService:
     def __init__(
         self,
-        repositorio: ConversaRepository,
+        repositorio: RepositorioConversas,
         provedor: ProvedorAtendimento,
         modo: str,
         embeddings: GeradorEmbedding | None = None,
@@ -62,21 +65,33 @@ class AtendimentoService:
 
     async def atender(
         self,
+        usuario_id: str,
         nome: str,
         mensagem: str,
         conversa_id: UUID | None,
     ) -> tuple[UUID, str, str]:
         identificador = conversa_id or uuid4()
         async with self._lock_da_conversa(identificador):
-            if conversa_id is not None and not self.repositorio.existe(identificador):
-                raise ConversaNaoEncontrada()
-            historico = (
-                self.repositorio.obter(identificador)
-                if conversa_id is not None
-                else []
-            )
+            try:
+                if conversa_id is not None and not (
+                    await self.repositorio.conversa_pertence_ao_usuario(
+                        usuario_id,
+                        identificador,
+                    )
+                ):
+                    raise ConversaNaoEncontrada()
+                historico = await self.repositorio.obter_historico(usuario_id)
+            except FalhaRepositorioConversas as exc:
+                raise FalhaGeracao() from exc
+
             resposta = await self._gerar_resposta(nome, mensagem, historico)
-            if conversa_id is None:
-                self.repositorio.criar(identificador)
-            self.repositorio.adicionar(identificador, mensagem, resposta)
+            try:
+                await self.repositorio.adicionar(
+                    usuario_id,
+                    identificador,
+                    mensagem,
+                    resposta,
+                )
+            except FalhaRepositorioConversas as exc:
+                raise FalhaGeracao() from exc
             return identificador, resposta, self.modo

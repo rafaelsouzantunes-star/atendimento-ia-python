@@ -1,9 +1,10 @@
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import create_app
+from conftest import FakeConversaRepository
 
 
-client = TestClient(app)
+client = TestClient(create_app(repositorio=FakeConversaRepository()))
 
 
 def test_health():

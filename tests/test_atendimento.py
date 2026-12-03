@@ -1,14 +1,19 @@
 from uuid import uuid4
-from uuid import UUID
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.main import create_app
-from app.repositories.conversas import ConversaRepository
+from app.main import create_app as _create_app
 from app.services.conhecimento import FalhaConhecimento
 from app.services.embeddings import FalhaEmbedding
 from app.services.provedores import FalhaProvedor, ProvedorOpenAI
+from conftest import FakeConversaRepository
+
+
+def create_app(*args, **kwargs):
+    if len(args) < 2 and "repositorio" not in kwargs:
+        kwargs["repositorio"] = FakeConversaRepository()
+    return _create_app(*args, **kwargs)
 
 
 def test_openapi_descreve_atendimento():
@@ -19,6 +24,7 @@ def test_openapi_descreve_atendimento():
     assert "/api/v1/atendimentos" in response.json()["paths"]
     schema = response.json()["components"]["schemas"]["AtendimentoRequest"]
     assert "nome" in schema["required"]
+    assert "usuario_id" in schema["required"]
 
 
 def test_inicia_e_continua_conversa():
@@ -26,7 +32,11 @@ def test_inicia_e_continua_conversa():
 
     criado = client.post(
         "/api/v1/atendimentos",
-        json={"nome": " Ana ", "mensagem": "  O que e uma API REST?  "},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": " Ana ",
+            "mensagem": "  O que e uma API REST?  ",
+        },
     )
     assert criado.status_code == 200
     dados = criado.json()
@@ -36,6 +46,7 @@ def test_inicia_e_continua_conversa():
     continuado = client.post(
         "/api/v1/atendimentos",
         json={
+            "usuario_id": "usuario-ana",
             "nome": "Ana",
             "conversa_id": dados["conversa_id"],
             "mensagem": "Pode dar um exemplo?",
@@ -50,7 +61,12 @@ def test_uuid_desconhecido_retorna_404():
     client = TestClient(create_app())
     response = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "conversa_id": str(uuid4()), "mensagem": "Oi"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "conversa_id": str(uuid4()),
+            "mensagem": "Oi",
+        },
     )
 
     assert response.status_code == 404
@@ -63,55 +79,149 @@ def test_entrada_invalida_retorna_422():
     assert client.post("/api/v1/atendimentos", json={}).status_code == 422
     assert client.post(
         "/api/v1/atendimentos",
-        json={"nome": " ", "mensagem": "Oi"},
+        json={"nome": "Ana", "mensagem": "Oi"},
     ).status_code == 422
     assert client.post(
         "/api/v1/atendimentos",
-        json={"nome": "A" * 101, "mensagem": "Oi"},
-    ).status_code == 422
-    assert client.post("/api/v1/atendimentos", json={"mensagem": "   "}).status_code == 422
-    assert client.post(
-        "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "a" * 2001},
+        json={"usuario_id": "usuario-ana", "nome": " ", "mensagem": "Oi"},
     ).status_code == 422
     assert client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "conversa_id": "uuid-invalido", "mensagem": "Oi"},
+        json={"usuario_id": "usuario-ana", "nome": "A" * 101, "mensagem": "Oi"},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={"usuario_id": "usuario-ana", "mensagem": "   "},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={"usuario_id": "usuario-ana", "nome": "Ana", "mensagem": "a" * 2001},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "conversa_id": "uuid-invalido",
+            "mensagem": "Oi",
+        },
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={"usuario_id": " ", "nome": "Ana", "mensagem": "Oi"},
+    ).status_code == 422
+    assert client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "u" * 101,
+            "nome": "Ana",
+            "mensagem": "Oi",
+        },
     ).status_code == 422
 
 
-def test_historicos_sao_isolados_e_limitados_a_cinco_pares():
+def test_historicos_sao_isolados_por_usuario_e_limitados_a_cinco_pares():
     app = create_app()
     client = TestClient(app)
     repositorio = app.state.repositorio
 
     primeira = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta A1"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta A1",
+        },
     ).json()
     segunda = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Bia", "mensagem": "Pergunta B1"},
+        json={
+            "usuario_id": "usuario-bia",
+            "nome": "Bia",
+            "mensagem": "Pergunta B1",
+        },
     ).json()
 
     for numero in range(2, 8):
         client.post(
             "/api/v1/atendimentos",
             json={
+                "usuario_id": "usuario-ana",
                 "nome": "Ana",
                 "conversa_id": primeira["conversa_id"],
                 "mensagem": f"Pergunta A{numero}",
             },
         )
 
-    historico_a = repositorio.obter(UUID(primeira["conversa_id"]))
-    historico_b = repositorio.obter(UUID(segunda["conversa_id"]))
+    historico_a = repositorio.historico_do_usuario("usuario-ana")
+    historico_b = repositorio.historico_do_usuario("usuario-bia")
     assert len(historico_a) == 5
     assert historico_a[0][0] == "Pergunta A3"
     assert len(historico_b) == 1
 
 
-def test_provedor_recebe_ultimos_cinco_pares_em_ordem_e_nova_instancia_sem_memoria():
+def test_provedor_recebe_historico_persistido_entre_conversas_e_instancias():
+    class ProvedorCapturador:
+        modo = "simulado"
+
+        def __init__(self):
+            self.historicos = []
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            self.historicos.append(list(historico))
+            return f"Resposta {pergunta}"
+
+    provedor = ProvedorCapturador()
+    repositorio = FakeConversaRepository()
+    app = create_app(provedor, repositorio)
+    client = TestClient(app)
+    conversa_id = None
+
+    for numero in range(1, 8):
+        body = {
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": f"Pergunta {numero}",
+        }
+        if conversa_id is not None:
+            body["conversa_id"] = conversa_id
+        response = client.post("/api/v1/atendimentos", json=body)
+        assert response.status_code == 200
+        conversa_id = response.json()["conversa_id"]
+
+    client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "conversa_id": conversa_id,
+            "mensagem": "Pergunta 8",
+        },
+    )
+
+    assert provedor.historicos[-1] == [
+        (f"Pergunta {numero}", f"Resposta Pergunta {numero}")
+        for numero in range(3, 8)
+    ]
+
+    outra_instancia = create_app(provedor, repositorio)
+    response = TestClient(outra_instancia).post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "conversa_id": conversa_id,
+            "mensagem": "Pergunta após reiniciar",
+        },
+    )
+    assert response.status_code == 200
+    assert provedor.historicos[-1] == [
+        (f"Pergunta {numero}", f"Resposta Pergunta {numero}")
+        for numero in range(4, 9)
+    ]
+
+
+def test_usuario_recebe_historico_de_conversa_anterior():
     class ProvedorCapturador:
         modo = "simulado"
 
@@ -125,41 +235,29 @@ def test_provedor_recebe_ultimos_cinco_pares_em_ordem_e_nova_instancia_sem_memor
     provedor = ProvedorCapturador()
     app = create_app(provedor)
     client = TestClient(app)
-    conversa_id = None
-
-    for numero in range(1, 8):
-        body = {"nome": "Ana", "mensagem": f"Pergunta {numero}"}
-        if conversa_id is not None:
-            body["conversa_id"] = conversa_id
-        response = client.post("/api/v1/atendimentos", json=body)
-        assert response.status_code == 200
-        conversa_id = response.json()["conversa_id"]
-
-    client.post(
+    primeira = client.post(
         "/api/v1/atendimentos",
         json={
+            "usuario_id": "usuario-ana",
             "nome": "Ana",
-            "conversa_id": conversa_id,
-            "mensagem": "Pergunta 8",
+            "mensagem": "Pergunta da primeira conversa",
+        },
+    ).json()
+
+    segunda = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta da segunda conversa",
         },
     )
 
+    assert segunda.status_code == 200
+    assert segunda.json()["conversa_id"] != primeira["conversa_id"]
     assert provedor.historicos[-1] == [
-        (f"Pergunta {numero}", f"Resposta Pergunta {numero}")
-        for numero in range(3, 8)
+        ("Pergunta da primeira conversa", "Resposta Pergunta da primeira conversa")
     ]
-
-    outra_instancia = create_app(provedor)
-    response = TestClient(outra_instancia).post(
-        "/api/v1/atendimentos",
-        json={
-            "nome": "Ana",
-            "conversa_id": conversa_id,
-            "mensagem": "Pergunta após reiniciar",
-        },
-    )
-    assert response.status_code == 404
-    assert outra_instancia.state.repositorio.obter(UUID(conversa_id)) == []
 
 
 def test_falha_de_provedor_nao_grava_conversa():
@@ -177,7 +275,7 @@ def test_falha_de_provedor_nao_grava_conversa():
         async def buscar(self, embedding):
             return []
 
-    repositorio = ConversaRepository()
+    repositorio = FakeConversaRepository()
     app = create_app(
         ProvedorFalho(),
         repositorio,
@@ -188,14 +286,18 @@ def test_falha_de_provedor_nao_grava_conversa():
     client = TestClient(app)
     response = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta",
+        },
     )
 
     assert response.status_code == 503
     assert response.json() == {
         "detail": "Serviço de atendimento temporariamente indisponível."
     }
-    assert list(repositorio._historicos) == []
+    assert repositorio.interacoes == []
 
 
 def test_falha_ao_continuar_preserva_historico():
@@ -219,7 +321,7 @@ def test_falha_ao_continuar_preserva_historico():
         async def buscar(self, embedding):
             return []
 
-    repositorio = ConversaRepository()
+    repositorio = FakeConversaRepository()
     app = create_app(
         ProvedorIntermitente(),
         repositorio,
@@ -230,12 +332,17 @@ def test_falha_ao_continuar_preserva_historico():
     client = TestClient(app)
     primeira = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta inicial"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta inicial",
+        },
     ).json()
 
     response = client.post(
         "/api/v1/atendimentos",
         json={
+            "usuario_id": "usuario-ana",
             "nome": "Ana",
             "conversa_id": primeira["conversa_id"],
             "mensagem": "Pergunta seguinte",
@@ -243,7 +350,7 @@ def test_falha_ao_continuar_preserva_historico():
     )
 
     assert response.status_code == 503
-    assert repositorio.obter(UUID(primeira["conversa_id"])) == [
+    assert repositorio.historico_do_usuario("usuario-ana") == [
         ("Pergunta inicial", "Resposta inicial")
     ]
 
@@ -337,7 +444,7 @@ def test_falha_de_embedding_nao_grava_conversa():
         async def criar(self, texto):
             raise FalhaEmbedding()
 
-    repositorio = ConversaRepository()
+    repositorio = FakeConversaRepository()
     app = create_app(
         Provedor(),
         repositorio,
@@ -347,11 +454,15 @@ def test_falha_de_embedding_nao_grava_conversa():
     )
     response = TestClient(app).post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta",
+        },
     )
 
     assert response.status_code == 503
-    assert repositorio._historicos == {}
+    assert repositorio.interacoes == []
 
 
 def test_falha_mcp_ao_continuar_preserva_historico():
@@ -375,7 +486,7 @@ def test_falha_mcp_ao_continuar_preserva_historico():
                 raise FalhaConhecimento()
             return []
 
-    repositorio = ConversaRepository()
+    repositorio = FakeConversaRepository()
     app = create_app(
         Provedor(),
         repositorio,
@@ -386,11 +497,16 @@ def test_falha_mcp_ao_continuar_preserva_historico():
     client = TestClient(app)
     primeira = client.post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta inicial"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta inicial",
+        },
     ).json()
     response = client.post(
         "/api/v1/atendimentos",
         json={
+            "usuario_id": "usuario-ana",
             "nome": "Ana",
             "conversa_id": primeira["conversa_id"],
             "mensagem": "Pergunta seguinte",
@@ -398,9 +514,90 @@ def test_falha_mcp_ao_continuar_preserva_historico():
     )
 
     assert response.status_code == 503
-    assert repositorio.obter(UUID(primeira["conversa_id"])) == [
+    assert repositorio.historico_do_usuario("usuario-ana") == [
         ("Pergunta inicial", "Resposta inicial")
     ]
+
+
+def test_conversa_de_outro_usuario_retorna_404():
+    repositorio = FakeConversaRepository()
+    client = TestClient(create_app(repositorio=repositorio))
+    conversa = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta",
+        },
+    ).json()
+
+    response = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-bia",
+            "nome": "Bia",
+            "conversa_id": conversa["conversa_id"],
+            "mensagem": "Pergunta privada",
+        },
+    )
+
+    assert response.status_code == 404
+
+
+def test_falha_de_leitura_mongodb_retorna_503_sem_gerar():
+    from app.repositories.conversas import FalhaRepositorioConversas
+
+    class RepositorioFalho(FakeConversaRepository):
+        async def obter_historico(self, usuario_id):
+            raise FalhaRepositorioConversas()
+
+    class Provedor:
+        modo = "simulado"
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            raise AssertionError("A geração não deveria ser chamada.")
+
+    repositorio = RepositorioFalho()
+    client = TestClient(create_app(Provedor(), repositorio))
+    response = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta",
+        },
+    )
+
+    assert response.status_code == 503
+    assert repositorio.interacoes == []
+
+
+def test_falha_de_gravacao_mongodb_retorna_503_sem_gravacao_parcial():
+    from app.repositories.conversas import FalhaRepositorioConversas
+
+    class RepositorioFalho(FakeConversaRepository):
+        async def adicionar(self, usuario_id, conversa_id, pergunta, resposta):
+            raise FalhaRepositorioConversas()
+
+    class Provedor:
+        modo = "simulado"
+
+        async def gerar(self, nome, pergunta, historico, chunks):
+            return "Resposta válida"
+
+    repositorio = RepositorioFalho()
+    client = TestClient(create_app(Provedor(), repositorio))
+    response = client.post(
+        "/api/v1/atendimentos",
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta",
+        },
+    )
+
+    assert response.status_code == 503
+    assert repositorio.interacoes == []
 
 
 def test_rag_busca_e_passa_contexto_ao_provedor():
@@ -445,7 +642,11 @@ def test_rag_busca_e_passa_contexto_ao_provedor():
     )
     response = TestClient(app).post(
         "/api/v1/atendimentos",
-        json={"nome": "Ana", "mensagem": "Pergunta atual"},
+        json={
+            "usuario_id": "usuario-ana",
+            "nome": "Ana",
+            "mensagem": "Pergunta atual",
+        },
     )
 
     assert response.status_code == 200

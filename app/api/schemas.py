@@ -9,11 +9,13 @@ class AtendimentoRequest(BaseModel):
         json_schema_extra={
             "examples": [
                 {
+                    "usuario_id": "usuario-123",
                     "nome": "Ana",
                     "conversa_id": None,
                     "mensagem": "O que é uma API REST?",
                 },
                 {
+                    "usuario_id": "usuario-123",
                     "nome": "Ana",
                     "conversa_id": "5ac95013-8f19-4384-8356-bc9318df1ca0",
                     "mensagem": "Pode dar um exemplo em Python?",
@@ -22,6 +24,12 @@ class AtendimentoRequest(BaseModel):
         }
     )
 
+    usuario_id: str = Field(
+        description="Identificador estável do usuário, com entre 1 e 100 caracteres.",
+        examples=["usuario-123"],
+        min_length=1,
+        max_length=100,
+    )
     nome: str = Field(
         description="Nome informado pelo cliente, com entre 1 e 100 caracteres.",
         examples=["Ana"],
@@ -31,6 +39,16 @@ class AtendimentoRequest(BaseModel):
         description="Pergunta do cliente, com entre 1 e 2000 caracteres.",
         examples=["O que é uma API REST?"],
     )
+
+    @field_validator("usuario_id")
+    @classmethod
+    def validar_usuario_id(cls, usuario_id: str) -> str:
+        usuario_id = usuario_id.strip()
+        if not usuario_id or len(usuario_id) > 100:
+            raise ValueError(
+                "O identificador do usuário deve conter entre 1 e 100 caracteres."
+            )
+        return usuario_id
 
     @field_validator("nome")
     @classmethod

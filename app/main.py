@@ -1,8 +1,11 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.rotas import criar_router
 from app.config import Settings
-from app.repositories.conversas import ConversaRepository
+from app.repositories.conversas import ConversaRepository, RepositorioConversas
 from app.services.atendimento import AtendimentoService
 from app.services.conhecimento import BuscadorConhecimento, ClienteMCPConhecimento
 from app.services.embeddings import EmbeddingsOpenAI, GeradorEmbedding
@@ -11,7 +14,7 @@ from app.services.provedores import ProvedorAtendimento, ProvedorOpenAI, Provedo
 
 def create_app(
     provedor: ProvedorAtendimento | None = None,
-    repositorio: ConversaRepository | None = None,
+    repositorio: RepositorioConversas | None = None,
     settings: Settings | None = None,
     gerador_embedding: GeradorEmbedding | None = None,
     buscador_conhecimento: BuscadorConhecimento | None = None,
@@ -19,12 +22,25 @@ def create_app(
     settings = settings or Settings.from_env()
     settings.validate()
 
+    repositorio = repositorio or ConversaRepository(
+        settings.mongodb_uri,
+        settings.mongodb_database,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            await repositorio.inicializar()
+            yield
+        finally:
+            await repositorio.fechar()
+
     app = FastAPI(
         title="Atendente educacional",
         description="API REST para atendimento educacional com IA.",
         version="1.0.0",
+        lifespan=lifespan,
     )
-    repositorio = repositorio or ConversaRepository(limite_pares=5)
     if provedor is None:
         if settings.ia_modo == "openai":
             provedor = ProvedorOpenAI(

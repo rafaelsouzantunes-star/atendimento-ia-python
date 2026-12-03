@@ -10,6 +10,10 @@ class Settings:
     openai_embedding_modelo: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     knowledge_mcp_url: str = "http://knowledge:8001/mcp"
+    mongodb_uri: str = (
+        "mongodb://atendimento:altere-esta-senha-local@mongo:27017/?authSource=admin"
+    )
+    mongodb_database: str = "atendimento"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -23,6 +27,14 @@ class Settings:
             embedding_dimensions=int(os.getenv("EMBEDDING_DIMENSIONS", "1536")),
             knowledge_mcp_url=os.getenv(
                 "KNOWLEDGE_MCP_URL", "http://knowledge:8001/mcp"
+            ).strip(),
+            mongodb_uri=os.getenv(
+                "MONGODB_URI",
+                "mongodb://atendimento:altere-esta-senha-local@mongo:27017/"
+                "?authSource=admin",
+            ).strip(),
+            mongodb_database=os.getenv(
+                "MONGODB_DATABASE", "atendimento"
             ).strip(),
         )
         settings.validate()
@@ -46,3 +58,7 @@ class Settings:
                 )
             if not self.knowledge_mcp_url:
                 raise ValueError("KNOWLEDGE_MCP_URL é obrigatória no modo openai.")
+        if not self.mongodb_uri:
+            raise ValueError("MONGODB_URI é obrigatória.")
+        if not self.mongodb_database:
+            raise ValueError("MONGODB_DATABASE é obrigatória.")
