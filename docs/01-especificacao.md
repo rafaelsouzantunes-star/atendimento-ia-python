@@ -9,6 +9,7 @@ Construir uma API REST em Python que receba uma pergunta, o identificador estáv
 - Atendimento de dúvidas educacionais por API REST.
 - Continuidade de conversa por identificador e memória persistente das últimas cinco interações por usuário em MongoDB, compartilhada entre conversas do mesmo usuário.
 - Busca semântica em trechos de conhecimento armazenados em PostgreSQL com pgvector.
+- Registro, no PostgreSQL, do uso e custo estimado de tokens por requisição OpenAI.
 - API de conhecimento que oferece recuperação de trechos por MCP, acessível somente pela rede interna do Docker.
 - Geração de embeddings e respostas por meio da OpenAI no modo `openai`.
 - Modo `openai` como padrão do atendimento, usando embeddings, busca MCP e Responses API.
@@ -46,6 +47,7 @@ Falhas ao consultar ou gravar o histórico no MongoDB são falhas de atendimento
 | RF-07 | Recuperar conhecimento | A ferramenta MCP recebe um vetor de consulta válido e retorna zero a três chunks ordenados por similaridade decrescente, com texto e metadados de origem. A busca é limitada à base de conhecimento e não executa consultas SQL fornecidas pelo cliente. |
 | RF-08 | Preparar conhecimento | Um processo de ingestão converte documentos aprovados em chunks, gera embeddings compatíveis com o modelo configurado e persiste texto, vetor e metadados no PostgreSQL/pgvector. A ingestão não fica exposta como operação pública de atendimento ou ferramenta MCP. |
 | RF-09 | Persistir histórico por usuário | A API grava no MongoDB cada par concluído de pergunta e resposta associado a `usuario_id` e `conversa_id`. Antes de gerar uma resposta, recupera no máximo as cinco interações concluídas mais recentes do mesmo usuário, inclusive entre conversas, em ordem cronológica para o prompt. Usuários diferentes não compartilham histórico; reiniciar a API não apaga os dados. |
+| RF-10 | Registrar uso e custo de tokens | Quando uma chamada de embeddings ou de resposta informar uso, persistir no PostgreSQL um registro com UUID único da requisição, modelo(s), instante UTC, tokens de entrada, saída e embeddings e custo total estimado em USD. Se o embedding for concluído mas MCP ou geração falhar, registrar os tokens de embedding conhecidos com zero tokens de resposta. Calcular o custo pelas tarifas por milhão configuradas para cada categoria. Falha ao registrar o custo retorna 503 e não persiste a interação no MongoDB. O registro de custo ocorre antes da gravação da conversa para refletir o consumo mesmo se a gravação no MongoDB falhar. |
 | RNF-01 | Documentar API | Swagger UI em `/docs` permite executar o atendimento. O contrato em `/openapi.json` descreve exemplos, esquemas e respostas de sucesso e erro. |
 | RNF-02 | Executar em Docker | `docker compose up --build` inicia a API de atendimento, a API MCP de conhecimento, PostgreSQL/pgvector e MongoDB. A API fica disponível em `http://localhost:8000/docs`; portas do MongoDB, PostgreSQL e MCP não são publicadas no host por padrão. |
 | RNF-03 | Proteger configuração | Credenciais são lidas do ambiente e ficam fora do repositório, das respostas HTTP e dos logs. Os logs omitem `usuario_id`, nomes, perguntas, respostas, embeddings e conteúdo dos chunks. MongoDB, API MCP e PostgreSQL aceitam conexões somente na rede interna do Compose. `usuario_id` particiona dados, mas não autentica nem autoriza o solicitante. |
@@ -97,6 +99,14 @@ Falhas ao consultar ou gravar o histórico no MongoDB são falhas de atendimento
 Cada interação concluída é armazenada como um registro no MongoDB com `usuario_id`, `conversa_id`, pergunta, resposta e instante de conclusão. A API consulta os cinco registros mais recentes pelo `usuario_id`, ordena-os cronologicamente e inclui pergunta e resposta no prompt. A consulta é por usuário, não apenas pela conversa atual; assim, uma nova conversa do mesmo usuário pode usar o contexto recente. O `conversa_id` continua sendo validado como pertencente ao usuário informado.
 
 Grave pergunta e resposta juntas somente depois de uma geração válida. Falha de leitura, geração ou gravação retorna 503 e não deve deixar um turno parcial nem substituir histórico anterior. O armazenamento MongoDB é independente do PostgreSQL/pgvector, que continua reservado aos chunks de conhecimento. Não configure expiração automática dos registros sem uma política de retenção aprovada.
+
+## Persistência do uso e custo de tokens
+
+Quando a API Responses ou Embeddings informa uso, o atendimento gera uma linha na tabela PostgreSQL `ai_token_usage`, mesmo que MCP, geração ou a gravação posterior do histórico falhe. Se somente o embedding retornar uso, os campos de entrada/saída da resposta ficam em zero e o custo de embedding conhecido é registrado. A chave primária `request_id` é um UUID; o registro contém `model`, `embedding_model`, `occurred_at` em UTC, `input_tokens`, `output_tokens`, `embedding_tokens` e `total_cost_usd`. Os contadores vêm dos campos de uso retornados pelas APIs, não de estimativas por caracteres. Atendimentos em modo simulado não geram registros de tokens.
+
+O custo é calculado em USD a partir de tarifas por milhão de tokens configuradas por ambiente: `OPENAI_CUSTO_ENTRADA_POR_MILHAO_USD`, `OPENAI_CUSTO_SAIDA_POR_MILHAO_USD` e `OPENAI_CUSTO_EMBEDDING_POR_MILHAO_USD`. As três tarifas são obrigatórias e não negativas no modo `openai`; não há valores presumidos para `gpt-6-luna` ou para o modelo de embeddings. Configure-as com os preços vigentes da conta antes de iniciar a aplicação. O modelo de resposta padrão é `gpt-6-luna`; confirme sua disponibilidade na conta OpenAI.
+
+A tabela de uso compartilha o PostgreSQL já executado para pgvector e é criada idempotentemente pela API. Se a persistência de custos estiver indisponível, a chamada retorna 503 antes de gravar o turno no MongoDB. Não são disponibilizados endpoints públicos de consulta ou alteração dos registros nesta versão.
 
 ## Contrato interno da API de conhecimento
 

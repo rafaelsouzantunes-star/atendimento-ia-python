@@ -13,7 +13,7 @@ configuração existente:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Edite OPENAI_API_KEY e OPENAI_MODELO no arquivo .env
+# Edite OPENAI_API_KEY e as tarifas atuais de tokens no arquivo .env
 docker compose up --build -d
 docker compose ps
 ```
@@ -51,10 +51,19 @@ na sua conta, `IA_MODO=openai` e mantenha os valores compatíveis de embedding:
 ```dotenv
 IA_MODO=openai
 OPENAI_API_KEY=sua-chave-local
-OPENAI_MODELO=seu-modelo-de-respostas
+OPENAI_MODELO=gpt-6-luna
 OPENAI_EMBEDDING_MODELO=text-embedding-3-small
 EMBEDDING_DIMENSIONS=1536
+OPENAI_CUSTO_ENTRADA_POR_MILHAO_USD=
+OPENAI_CUSTO_SAIDA_POR_MILHAO_USD=
+OPENAI_CUSTO_EMBEDDING_POR_MILHAO_USD=
 ```
+
+As três tarifas devem ser valores decimais não negativos em USD por milhão de
+tokens, conferidos para os modelos habilitados na sua conta. Elas são obrigatórias
+no modo `openai`; o projeto não presume preços para `gpt-6-luna`. Esse nome é o
+modelo padrão solicitado, mas confirme sua disponibilidade na conta antes de
+iniciar.
 
 O Compose também configura o MongoDB local. `MONGODB_USER`, `MONGODB_PASSWORD`,
 `MONGODB_URI` e `MONGODB_DATABASE` ficam no `.env`; altere as credenciais
@@ -89,6 +98,14 @@ recuperado; falhas da OpenAI, MCP ou MongoDB retornam 503 sem gravar um turno
 parcial.
 Execute a ingestão ao adicionar ou alterar documentos; sem chunks na base, a
 busca retorna vazia e a resposta não terá referências recuperadas.
+
+Cada atendimento OpenAI que retorna qualquer contador de uso registra UUID,
+modelo de resposta e de embeddings, horário UTC, tokens de entrada/saída/
+embeddings e custo total em USD na tabela `ai_token_usage` do PostgreSQL. Os
+contadores vêm da API OpenAI e os custos são calculados com as tarifas
+configuradas acima. A tabela é criada automaticamente; falha ao gravar custos
+resulta em HTTP 503 e impede a gravação do turno no MongoDB. O modo simulado não
+registra uso de tokens.
 
 Não versione nem compartilhe `.env`. A senha padrão do PostgreSQL no exemplo é
 somente para desenvolvimento local; troque-a em qualquer ambiente compartilhado
@@ -126,10 +143,11 @@ docker compose --profile tests run --build --rm integration_tests
 
 ### Validação registrada
 
-- `python -m pytest -q`: 21 testes passaram; 2 testes de integração foram
+- `python -m pytest -q`: 29 testes passaram; 5 testes de integração foram
   ignorados por exigirem a stack Docker.
-- `docker compose --profile tests run --build --rm integration_tests`: os testes
-  de integração validam a busca MCP/pgvector e a memória persistente no MongoDB.
+- `docker compose --profile tests run --build --rm integration_tests`: 5 testes
+  de integração passaram, validando a busca MCP/pgvector, memória MongoDB e
+  registro de custo de tokens no PostgreSQL.
 - Demonstração da entrega inicial: `/health` e `/docs` responderam HTTP 200 e
   uma conversa de teste foi continuada com o mesmo UUID. O registro de validação
   no PostgreSQL permaneceu após reiniciar o serviço do banco.

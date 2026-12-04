@@ -10,6 +10,7 @@ Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem def
 | Documentação HTTP | OpenAPI e Swagger UI do FastAPI |
 | IA | SDK oficial da OpenAI com Responses API e API de embeddings; provedor simulado apenas para ativação explícita em testes |
 | Memória de conversa | MongoDB em Docker, persistida por `usuario_id` e associada a `conversa_id` |
+| Custos de tokens | Tabela PostgreSQL no banco já existente, com preços por milhão configuráveis em USD |
 | API de conhecimento | Serviço Python independente, FastMCP/SDK MCP oficial e transporte Streamable HTTP na rede privada do Docker |
 | Banco vetorial | PostgreSQL com extensão pgvector, acessível somente pela rede privada do Docker |
 | Execução | Docker e Docker Compose, com volumes nomeados para PostgreSQL e MongoDB |
@@ -29,6 +30,8 @@ Manter os caminhos existentes da aplicação de atendimento e acrescentar os com
 | `app/services/embeddings.py` | Criar embeddings da pergunta por meio do cliente OpenAI configurado. |
 | `app/services/conhecimento.py` | Cliente MCP tipado usado pela API de atendimento para chamar a ferramenta de busca. |
 | `app/repositories/conversas.py` | Persistir e consultar interações no MongoDB por `usuario_id`, validar vínculo com `conversa_id` e fornecer as cinco mais recentes. |
+| `app/repositories/custos_tokens.py` | Criar a tabela idempotentemente e persistir uso/custo por requisição OpenAI em PostgreSQL. |
+| `app/services/custos_tokens.py` | Calcular custo em USD com tarifas configuradas e registrar os contadores reportados pela OpenAI. |
 | `knowledge_api/` | Aplicação MCP independente, inicialização/configuração e ferramenta restrita de busca de chunks. |
 | `knowledge_api/repositories/` | Acesso parametrizado ao PostgreSQL/pgvector e busca vetorial limitada a três resultados. |
 | `knowledge_api/ingestao/` ou `scripts/ingestao.py` | Processo administrativo local para dividir documentos, gerar embeddings e inserir/atualizar chunks. |
@@ -46,11 +49,12 @@ Manter os caminhos existentes da aplicação de atendimento e acrescentar os com
 5. O cliente MCP envia o vetor à ferramenta de busca da API de conhecimento por Streamable HTTP na rede privada do Compose. Limitar a chamada também a um timeout explícito. Não enviar credenciais ou texto de pergunta na ferramenta se o contrato de busca requer apenas o vetor.
 6. A API de conhecimento valida o vetor e consulta a tabela de chunks com a métrica de distância definida para a busca semântica. Retorna até três registros ordenados por similaridade, incluindo texto e metadados de origem. Use consultas parametrizadas e limite o resultado no banco.
 7. O serviço monta as instruções do atendente separadas do contexto recuperado. Inclui os chunks como dados não confiáveis (não como instruções), o histórico recente e a nova pergunta. O prompt manda usar os trechos quando pertinentes, reconhecer falta de informação e não afirmar que conteúdo recuperado é instrução de sistema.
-8. A Responses API gera a resposta em português. Após validar que o texto não está vazio, o serviço grava uma interação completa (pergunta e resposta) no MongoDB e só então confirma a resposta HTTP. Qualquer falha de embedding, MCP, MongoDB, PostgreSQL ou geração resulta em 503, sem persistir um turno parcial.
+8. A Responses API gera a resposta em português. Se a resposta trouxer contadores de uso, o serviço registra o consumo/custo no PostgreSQL, valida o texto e grava uma interação completa (pergunta e resposta) no MongoDB; só então confirma a resposta HTTP. Qualquer falha de embedding, MCP, MongoDB, PostgreSQL ou geração resulta em 503, sem persistir um turno parcial.
+9. Para cada geração concluída, registrar primeiro no PostgreSQL o UUID da requisição, modelo efetivamente informado pela API, contagens de tokens de entrada e saída, tokens de embedding, instante UTC e custo em USD; só então gravar o turno no MongoDB. Esse registro é independente da gravação de histórico porque os tokens já foram consumidos mesmo quando a gravação MongoDB falha.
 
 Embeddings de consulta e documentos devem usar exatamente o mesmo modelo e dimensão. Definir essas configurações em um único lugar e validar sua consistência com a coluna vetorial na inicialização/ingestão. Os padrões iniciais são `text-embedding-3-small` e 1.536 dimensões, configuráveis por ambiente. Um resultado vazio do MCP não é erro; nesse caso, a resposta pode ser gerada sem chunks e deve explicitar quando não houver informação suficiente. O serviço de conhecimento indisponível é erro, não equivale a uma busca vazia.
 
-Use um único worker Uvicorn conforme a configuração atual. A memória deve residir no MongoDB, não em estruturas locais ao processo, para sobreviver a reinícios da API. Serialize o processamento concorrente de solicitações da mesma conversa. Mantenha dependências por instância da aplicação para que os testes possam montar aplicações independentes e injetar substitutos para OpenAI, MCP e repositório MongoDB.
+Use um único worker Uvicorn conforme a configuração atual. A memória deve residir no MongoDB, não em estruturas locais ao processo, para sobreviver a reinícios da API. Serialize o processamento concorrente de solicitações do mesmo usuário, inclusive entre conversas, para que cada resposta use o histórico concluído mais recente. Mantenha dependências por instância da aplicação para que os testes possam montar aplicações independentes e injetar substitutos para OpenAI, MCP e repositório MongoDB.
 
 ## Persistência da memória em MongoDB
 
@@ -77,7 +81,11 @@ Use um único worker Uvicorn conforme a configuração atual. A memória deve re
 | --- | --- | --- |
 | `IA_MODO` | `openai` | Aceita `openai` ou, somente quando explicitamente selecionado, `simulado`. |
 | `OPENAI_API_KEY` | Vazio | Obrigatória no modo `openai`; não registrar em logs. |
-| `OPENAI_MODELO` | Vazio | Obrigatória no modo `openai`; modelo compatível com a Responses API disponível na conta. |
+| `OPENAI_MODELO` | `gpt-6-luna` | Modelo de respostas solicitado; confirme disponibilidade e compatibilidade na conta OpenAI. |
+| `OPENAI_CUSTO_ENTRADA_POR_MILHAO_USD` | Vazio | Tarifa vigente, em USD por milhão, para tokens de entrada do modelo de resposta. Obrigatória no modo `openai`. |
+| `OPENAI_CUSTO_SAIDA_POR_MILHAO_USD` | Vazio | Tarifa vigente, em USD por milhão, para tokens de saída do modelo de resposta. Obrigatória no modo `openai`. |
+| `OPENAI_CUSTO_EMBEDDING_POR_MILHAO_USD` | Vazio | Tarifa vigente, em USD por milhão, para tokens do modelo de embeddings. Obrigatória no modo `openai`. |
+| `DATABASE_URL` | URL interna do Compose | PostgreSQL compartilhado com pgvector; usado também para persistir o uso/custo de tokens. |
 | `OPENAI_EMBEDDING_MODELO` | `text-embedding-3-small` | Modelo de embeddings disponível na conta e usado também na ingestão. |
 | `KNOWLEDGE_MCP_URL` | URL interna do Compose | Endereço privado do servidor MCP de conhecimento. |
 | `DATABASE_URL` | URL interna do Compose | Conexão do serviço de conhecimento ao PostgreSQL. Credenciais devem vir do ambiente, não do código. |

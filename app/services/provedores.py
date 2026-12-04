@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from typing import Protocol
 
 from openai import APIError, AsyncOpenAI
@@ -13,9 +14,25 @@ class ProvedorAtendimento(Protocol):
         chunks: list[dict[str, object]],
     ) -> str: ...
 
+    async def gerar_com_uso(
+        self,
+        nome: str,
+        pergunta: str,
+        historico: list[tuple[str, str]],
+        chunks: list[dict[str, object]],
+    ) -> "ResultadoGeracao": ...
+
 
 class FalhaProvedor(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class ResultadoGeracao:
+    resposta: str
+    modelo: str
+    tokens_entrada: int
+    tokens_saida: int
 
 
 class ProvedorSimulado:
@@ -30,6 +47,15 @@ class ProvedorSimulado:
     ) -> str:
         contexto = " Com contexto anterior." if historico else ""
         return f"[Simulação] Olá, {nome}. Sua pergunta sobre {pergunta} foi recebida.{contexto}"
+
+    async def gerar_com_uso(
+        self,
+        nome: str,
+        pergunta: str,
+        historico: list[tuple[str, str]],
+        chunks: list[dict[str, object]],
+    ) -> ResultadoGeracao:
+        raise FalhaProvedor("O provedor simulado não fornece uso de tokens.")
 
 
 class ProvedorOpenAI:
@@ -65,6 +91,18 @@ class ProvedorOpenAI:
         historico: list[tuple[str, str]],
         chunks: list[dict[str, object]],
     ) -> str:
+        resultado = await self.gerar_com_uso(nome, pergunta, historico, chunks)
+        if not resultado.resposta:
+            raise FalhaProvedor()
+        return resultado.resposta
+
+    async def gerar_com_uso(
+        self,
+        nome: str,
+        pergunta: str,
+        historico: list[tuple[str, str]],
+        chunks: list[dict[str, object]],
+    ) -> ResultadoGeracao:
         entradas = []
         for pergunta_anterior, resposta_anterior in historico:
             entradas.extend(
@@ -99,7 +137,25 @@ class ProvedorOpenAI:
         except (APIError, asyncio.TimeoutError) as exc:
             raise FalhaProvedor() from exc
 
-        resposta = resultado.output_text
-        if not resposta or not resposta.strip():
+        resposta = getattr(resultado, "output_text", "")
+        if not isinstance(resposta, str):
+            resposta = ""
+        uso = getattr(resultado, "usage", None)
+        modelo = getattr(resultado, "model", None)
+        tokens_entrada = getattr(uso, "input_tokens", None)
+        tokens_saida = getattr(uso, "output_tokens", None)
+        if (
+            not isinstance(modelo, str)
+            or not modelo
+            or type(tokens_entrada) is not int
+            or tokens_entrada < 0
+            or type(tokens_saida) is not int
+            or tokens_saida < 0
+        ):
             raise FalhaProvedor()
-        return resposta.strip()
+        return ResultadoGeracao(
+            resposta=resposta.strip(),
+            modelo=modelo,
+            tokens_entrada=tokens_entrada,
+            tokens_saida=tokens_saida,
+        )

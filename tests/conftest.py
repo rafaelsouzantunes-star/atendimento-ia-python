@@ -40,3 +40,17 @@ class FakeConversaRepository:
                 "resposta": resposta,
             }
         )
+
+
+class FakeTokenUsageRepository:
+    def __init__(self):
+        self.registros = []
+
+    async def inicializar(self):
+        return None
+
+    async def registrar(self, registro):
+        self.registros.append(registro)
+
+    async def fechar(self):
+        return None

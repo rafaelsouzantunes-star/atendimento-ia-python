@@ -8,13 +8,19 @@ services:
     environment:
       IA_MODO: ${IA_MODO:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODELO: ${OPENAI_MODELO:-}
+      OPENAI_MODELO: ${OPENAI_MODELO:-gpt-6-luna}
       OPENAI_EMBEDDING_MODELO: ${OPENAI_EMBEDDING_MODELO:-text-embedding-3-small}
+      OPENAI_CUSTO_ENTRADA_POR_MILHAO_USD: ${OPENAI_CUSTO_ENTRADA_POR_MILHAO_USD:-}
+      OPENAI_CUSTO_SAIDA_POR_MILHAO_USD: ${OPENAI_CUSTO_SAIDA_POR_MILHAO_USD:-}
+      OPENAI_CUSTO_EMBEDDING_POR_MILHAO_USD: ${OPENAI_CUSTO_EMBEDDING_POR_MILHAO_USD:-}
       EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
       KNOWLEDGE_MCP_URL: http://knowledge:8001/mcp
+      DATABASE_URL: postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag}@db:5432/${POSTGRES_DB:-knowledge}
       MONGODB_URI: ${MONGODB_URI:-mongodb://atendimento:altere-esta-senha-local@mongo:27017/?authSource=admin}
       MONGODB_DATABASE: ${MONGODB_DATABASE:-atendimento}
     depends_on:
+      db:
+        condition: service_healthy
       mongo:
         condition: service_healthy
     healthcheck:
@@ -112,6 +118,7 @@ services:
       - no:cacheprovider
       - tests/test_knowledge_integration.py
       - tests/test_conversas_integration.py
+      - tests/test_custos_tokens_integration.py
     profiles: ["tests"]
     environment:
       RUN_KNOWLEDGE_INTEGRATION: "1"
@@ -119,6 +126,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-rag}:${POSTGRES_PASSWORD:-rag}@db:5432/${POSTGRES_DB:-knowledge}
       KNOWLEDGE_MCP_URL: http://knowledge:8001/mcp
       RUN_MONGODB_INTEGRATION: "1"
+      RUN_POSTGRES_INTEGRATION: "1"
       MONGODB_URI: ${MONGODB_URI:-mongodb://atendimento:altere-esta-senha-local@mongo:27017/?authSource=admin}
       MONGODB_DATABASE: atendimento_integration_tests
     volumes:
