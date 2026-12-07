@@ -1,6 +1,6 @@
 # 02 — Plano técnico
 
-Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md). A API de atendimento, o modo OpenAI/RAG e a busca MCP já existem; OpenAI é o modo padrão, sem fallback silencioso para simulação.
+Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem definida em [03-tarefas.md](03-tarefas.md). A API de atendimento, o modo OpenAI/RAG e a busca MCP já existem; OpenAI é o modo padrão, sem fallback silencioso para simulação. A interface web de chat em React (etapa 7) é uma camada nova que consome a API existente sem alterar seu contrato.
 
 ## Tecnologias
 
@@ -15,6 +15,9 @@ Implemente o contrato de [01-especificacao.md](01-especificacao.md) na ordem def
 | Banco vetorial | PostgreSQL com extensão pgvector, acessível somente pela rede privada do Docker |
 | Execução | Docker e Docker Compose, com volumes nomeados para PostgreSQL e MongoDB |
 | Testes | pytest e FastAPI TestClient com dependências substituíveis; integração Docker para MongoDB, MCP e pgvector |
+| Interface web | React 18 com TypeScript, empacotada com Vite; CSS Modules com variáveis CSS e media queries (sem framework de UI obrigatório) |
+| Servidor da interface | Nginx em contêiner, servindo os arquivos estáticos e encaminhando `/api/` ao serviço `api` |
+| Testes da interface | Vitest e React Testing Library, com `fetch` substituído; verificação manual responsiva no navegador |
 
 ## Organização do código prevista
 
@@ -39,6 +42,14 @@ Manter os caminhos existentes da aplicação de atendimento e acrescentar os com
 | `requirements.txt` e `requirements-dev.txt` | Registrar versões testadas das dependências de execução e teste. Incluir cliente PostgreSQL/pgvector e SDK MCP compatíveis. |
 | `Dockerfile` e `compose.yaml` | Construir/iniciar os serviços de atendimento, conhecimento, PostgreSQL/pgvector e MongoDB. |
 | `.dockerignore`, `.env.example` e `.gitignore` | Excluir segredos e artefatos e documentar configuração sem credenciais. |
+| `frontend/` | Aplicação React independente do código Python, com `package.json`, `package-lock.json`, `vite.config.ts` e `tsconfig.json`. |
+| `frontend/src/api/atendimento.ts` | Cliente tipado da rota `POST /api/v1/atendimentos`: monta o corpo, aplica tempo limite de 120 s e converte 404, 422, 503 e falhas de rede em erros de domínio. |
+| `frontend/src/storage/` | Leitura e gravação versionada em `localStorage` do perfil (`usuario_id`, nome) e das conversas, tolerante a dados ausentes ou corrompidos. |
+| `frontend/src/hooks/` | Estado das conversas e do envio (por exemplo `useConversas`, `useEnvioMensagem`), incluindo bloqueio durante a espera e reenvio. |
+| `frontend/src/components/` | Componentes de tela: boas-vindas, lista de conversas, cabeçalho, área de mensagens, balão, separador de data, indicador de digitação e campo de envio. |
+| `frontend/src/styles/` | Variáveis de cor, espaçamento e tipografia, tema claro/escuro e pontos de quebra responsivos. |
+| `frontend/Dockerfile` e `frontend/nginx.conf` | Build em estágio Node e imagem final Nginx com fallback de SPA e proxy de `/api/` para `api:8000`. |
+| `frontend/src/**/*.test.tsx` | Testes de componentes, cliente HTTP e armazenamento local. |
 
 ## Fluxo técnico do atendimento RAG
 
@@ -75,6 +86,46 @@ Use um único worker Uvicorn conforme a configuração atual. A memória deve re
 - A ingestão é um processo administrativo, não parte da rota de atendimento nem da ferramenta MCP. Documentos/formato, tamanho e sobreposição dos chunks, bem como política de atualização/remoção, precisam ser definidos antes de popular a base de produção.
 - Começar com busca exata pela métrica escolhida, ou adicionar índice vetorial se necessário após medir; qualquer índice deve usar a mesma métrica e dimensão. Não adicionar complexidade de índice sem necessidade demonstrada.
 
+## Interface web de chat (React)
+
+### Arquitetura e integração
+
+- A interface é uma SPA estática. O navegador fala apenas com a origem da interface; o Nginx (no Compose) ou o proxy do Vite (em desenvolvimento) encaminha `/api/` para a API de atendimento. Assim a API não precisa de CORS e continua sem expor serviços internos. Se no futuro a interface for servida em outra origem, adicionar `CORSMiddleware` à API com lista explícita de origens, nunca `*`.
+- O endereço base da API é configurável em tempo de build por `VITE_API_BASE_URL`, com padrão vazio (mesma origem). Não colocar segredos em variáveis `VITE_*`, pois ficam visíveis no navegador.
+- O contrato consumido é exatamente o de [01-especificacao.md](01-especificacao.md): corpo `{usuario_id, nome, mensagem, conversa_id}` e resposta `{conversa_id, resposta, modo}`. Gerar os tipos TypeScript a partir de `/openapi.json` ou escrevê-los à mão mantendo-os iguais ao esquema; um teste deve falhar se os campos divergirem.
+- A API não oferece listagem de conversas nem leitura de histórico; por isso o histórico exibido é mantido no navegador. Uma rota de leitura de histórico (por exemplo `GET /api/v1/usuarios/{usuario_id}/conversas`) fica registrada como evolução futura e exigiria autenticação antes de ser exposta, pois `usuario_id` não é credencial.
+
+### Estado e armazenamento local
+
+- Chave `atendimento.v1.perfil`: `{usuario_id, nome, criado_em}`. O `usuario_id` é criado com `crypto.randomUUID()`.
+- Chave `atendimento.v1.conversas`: lista de conversas `{id_local, conversa_id | null, titulo, atualizada_em, mensagens[]}`; cada mensagem tem `{id_local, autor: "usuario" | "atendente", texto, criada_em, status: "enviando" | "enviado" | "erro"}`.
+- O `id_local` permite exibir e reenviar mensagens de uma conversa que ainda não recebeu `conversa_id`. Ao receber o primeiro 200, gravar o `conversa_id` na conversa.
+- Ao carregar dados com versão desconhecida ou JSON inválido, descartar com segurança e iniciar vazio, sem quebrar a tela. Ao recarregar a página, mensagens que estavam "enviando" passam a "erro" com opção de reenvio.
+- Limitar o histórico local (por exemplo, 50 conversas e 500 mensagens por conversa), removendo os itens mais antigos primeiro, para não estourar a cota do `localStorage`.
+
+### Fluxo de envio
+
+1. Validar o texto (após remover espaços, entre 1 e 2.000 caracteres) e bloquear novo envio na conversa.
+2. Inserir o balão do usuário com status "enviando" e exibir "digitando…" no cabeçalho e na área de mensagens.
+3. Chamar `POST /api/v1/atendimentos` com `AbortController` e tempo limite de 120 s.
+4. Em 200: marcar o balão como "enviado", inserir a resposta do atendente, gravar `conversa_id` se for a primeira resposta e persistir no `localStorage`.
+5. Em 503, tempo limite ou falha de rede: marcar o balão como "erro" com "Tentar novamente". Em 422: remover o balão pendente, devolver o texto ao campo e exibir a mensagem de validação. Em 404: marcar a conversa como indisponível, bloquear novos envios nela e oferecer "Nova conversa".
+6. Liberar o envio e remover o indicador de digitação em qualquer desfecho.
+
+### Layout responsivo e visual
+
+- Abordagem *mobile first*. Ponto de quebra principal em 768 px: abaixo dele, navegação entre lista e conversa; a partir dele, lista lateral (cerca de 30 % da largura, mínimo 280 px, máximo 420 px) e conversa ao lado. Acima de 1.440 px, limitar a largura total e centralizar.
+- Usar `100dvh` e `env(safe-area-inset-*)` para que o rodapé com o campo de envio fique visível com o teclado virtual e em telas com entalhe.
+- Balões com largura máxima de 75 % (celular) ou 65 % (desktop), cantos arredondados, cor de fundo distinta por autor e quebra de palavras longas. Horário pequeno no canto inferior do balão.
+- Paleta e nome do atendente próprios, definidos em variáveis CSS; suportar tema escuro via `prefers-color-scheme`. Não usar logotipo, ícones ou cores de marcas de terceiros.
+- Renderizar a resposta como texto com quebras de linha preservadas; se Markdown for adotado, usar biblioteca que não permita HTML bruto e links abertos com `rel="noopener noreferrer"`.
+- Rolagem automática para o fim ao enviar e ao receber resposta, exceto se o usuário tiver rolado para cima; nesse caso, exibir botão "ir para o fim".
+
+### Testes da interface
+
+- Unitários com Vitest e React Testing Library, sem rede: cliente HTTP (corpo enviado, conversão de 200/404/422/503/tempo limite), armazenamento (criação de perfil, versão, dados corrompidos, limites), envio pelo Enter e Shift+Enter, bloqueio durante a espera, reenvio sem duplicar, inclusão do `conversa_id` após a primeira resposta e renderização segura de conteúdo com HTML.
+- Verificação manual registrada no README: larguras 360 px, 768 px e 1.280 px, navegação por teclado e fluxo completo com a stack Docker em modo `simulado` e `openai`.
+
 ## Configuração
 
 | Variável | Padrão | Uso |
@@ -92,6 +143,9 @@ Use um único worker Uvicorn conforme a configuração atual. A memória deve re
 | `MONGODB_URI` | URL interna do Compose | Conexão da API de atendimento ao MongoDB. Credenciais devem vir do ambiente, não do código. |
 | `MONGODB_DATABASE` | `atendimento` | Banco MongoDB que contém a coleção de interações. |
 | `EMBEDDING_DIMENSIONS` | `1536` | Dimensão compatível com o modelo selecionado e com a coluna pgvector. |
+| `VITE_API_BASE_URL` | Vazio (mesma origem) | Endereço base da API usado pela interface, definido em tempo de build. Não deve conter segredos. |
+| `VITE_NOME_ATENDENTE` | `Atendente educacional` | Nome exibido no cabeçalho do chat. |
+| `WEB_PORT` | `3000` | Porta de host do serviço web, publicada somente em `127.0.0.1`. |
 
 Validar configuração na inicialização. O modo `openai` exige chave e modelo e falha claramente se estiverem ausentes; não responde com simulação em substituição. O modo simulado pode ser selecionado explicitamente em testes sem credenciais. O Compose deve passar as configurações por ambiente, manter serviços internos na rede padrão e fornecer credenciais locais somente por configuração ignorada pelo Git. Os valores de banco do `.env.example` destinam-se apenas ao desenvolvimento local e devem ser alterados em ambientes compartilhados.
 
@@ -102,6 +156,8 @@ Validar configuração na inicialização. O modo `openai` exige chave e modelo 
 - Manter execução e testes unitários sem chamadas externas: substituir OpenAI, MCP e MongoDB e testar parâmetros/contexto enviados.
 - Testes de integração na stack Docker devem validar a persistência MongoDB entre reinícios, isolamento por `usuario_id`, recuperação das cinco interações mais recentes entre conversas e ordem cronológica; também devem testar a busca MCP/pgvector e o limite máximo de três chunks.
 - Validar o atendimento OpenAI por padrão e, quando necessário, selecionar simulação apenas para testes locais; testar falha do embedding, MCP/MongoDB fora do ar, busca vazia e falha da geração, confirmando que a memória não é alterada em falhas.
+- Acrescentar ao Compose o serviço `web`, construído de `frontend/`, publicado em `127.0.0.1:${WEB_PORT:-3000}:80` e dependente do serviço `api` saudável. A porta 8000 da API continua publicada para Swagger e testes.
+- Para desenvolvimento da interface sem Docker: `npm ci` e `npm run dev` em `frontend/` (porta 5173), com a API em `http://localhost:8000` e o proxy do Vite encaminhando `/api/`. `npm test` executa os testes e `npm run build` gera os arquivos estáticos.
 - Após implementação, atualizar o README com pré-requisitos, configuração local, inicialização da stack completa, ingestão dos documentos, Swagger, limites dos serviços internos e testes.
 
 ## Referências técnicas

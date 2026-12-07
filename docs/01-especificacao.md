@@ -2,7 +2,7 @@
 
 ## Objetivo
 
-Construir uma API REST em Python que receba uma pergunta, o identificador estável do usuário e o nome informado pelo cliente, gere respostas em português e mantenha o contexto recente das conversas desse usuário. O histórico persistido em MongoDB complementa a base de conhecimento local consultada por meio de uma API MCP. No modo OpenAI, a aplicação recupera até três trechos relevantes do pgvector e usa esses trechos e as conversas recentes para fundamentar a resposta. O aluno poderá experimentar o fluxo pelo Swagger UI, com os serviços executando localmente em Docker.
+Construir uma API REST em Python que receba uma pergunta, o identificador estável do usuário e o nome informado pelo cliente, gere respostas em português e mantenha o contexto recente das conversas desse usuário. O histórico persistido em MongoDB complementa a base de conhecimento local consultada por meio de uma API MCP. No modo OpenAI, a aplicação recupera até três trechos relevantes do pgvector e usa esses trechos e as conversas recentes para fundamentar a resposta. O aluno poderá experimentar o fluxo pelo Swagger UI e o usuário final conversará com o atendente por uma interface web de chat em React, responsiva e com usabilidade semelhante à de aplicativos de mensagens instantâneas, com todos os serviços executando localmente em Docker.
 
 ## Escopo
 
@@ -15,6 +15,9 @@ Construir uma API REST em Python que receba uma pergunta, o identificador estáv
 - Modo `openai` como padrão do atendimento, usando embeddings, busca MCP e Responses API.
 - Modo `simulado` apenas quando selecionado explicitamente para testes locais, sem fallback automático se faltar configuração OpenAI.
 - Swagger UI, OpenAPI e execução local em Docker Compose.
+- Interface web de chat para o usuário final, em React, executada no navegador, com layout responsivo (celular, tablet e desktop) e integrada à rota `POST /api/v1/atendimentos` sem alterar seu contrato.
+
+Fora do escopo desta versão: autenticação de usuários, envio de anexos, áudio, imagens ou figurinhas, notificações push, confirmação de leitura pelo atendente, sincronização de conversas entre dispositivos e aplicativo móvel nativo.
 
 `usuario_id` é um identificador estável fornecido em cada solicitação para particionar o histórico entre usuários; não é, por si só, autenticação ou autorização. Em uma implantação com usuários reais, a API deve associá-lo a uma identidade autenticada. `nome` serve apenas para personalizar a interação. `conversa_id` identifica uma conversa específica e não substitui `usuario_id`: as cinco interações anteriores são recuperadas por usuário, inclusive se ocorreram em outras conversas. O histórico persiste no MongoDB; o PostgreSQL/pgvector guarda somente conhecimento preparado para consulta.
 
@@ -53,6 +56,15 @@ Falhas ao consultar ou gravar o histórico no MongoDB são falhas de atendimento
 | RNF-03 | Proteger configuração | Credenciais são lidas do ambiente e ficam fora do repositório, das respostas HTTP e dos logs. Os logs omitem `usuario_id`, nomes, perguntas, respostas, embeddings e conteúdo dos chunks. MongoDB, API MCP e PostgreSQL aceitam conexões somente na rede interna do Compose. `usuario_id` particiona dados, mas não autentica nem autoriza o solicitante. |
 | RNF-04 | Delimitar persistência | O MongoDB persiste as interações completas e mantém disponíveis as cinco mais recentes por usuário para composição do prompt; reiniciar a API não apaga o histórico. Os chunks da base de conhecimento persistem separadamente no volume local do PostgreSQL. |
 | RNF-05 | Reproduzir testes | Testes unitários substituem OpenAI, cliente MCP e repositórios quando apropriado; não exigem chave, rede ou bancos externos. Testes de integração Docker verificam a comunicação com MongoDB e PostgreSQL/pgvector, isolamento por usuário, limite e ordem do histórico. |
+| RF-11 | Identificar o usuário no navegador | No primeiro acesso, a interface solicita o nome (1 a 100 caracteres após remover espaços) e gera um `usuario_id` aleatório (UUID v4), ambos guardados no armazenamento local do navegador e reutilizados em todas as solicitações seguintes. O usuário pode alterar o nome; o `usuario_id` permanece estável até que ele limpe os dados locais. O `usuario_id` não é exibido como credencial nem tratado como autenticação. |
+| RF-12 | Conversar pela tela de chat | O usuário digita uma mensagem (1 a 2.000 caracteres após remover espaços) e a envia pelo botão de envio ou pela tecla Enter; Shift+Enter insere quebra de linha. A mensagem aparece imediatamente como balão do usuário, alinhado à direita, com horário e status "enviando". Durante a espera, um indicador "digitando…" é exibido para o atendente. A resposta aparece como balão do atendente, alinhado à esquerda, com horário. A lista rola automaticamente para a última mensagem. |
+| RF-13 | Gerenciar conversas | A interface lista as conversas do usuário naquele navegador, da mais recente para a mais antiga, com título (início da primeira pergunta), prévia da última mensagem e horário. O botão "Nova conversa" abre uma conversa sem `conversa_id`; o `conversa_id` devolvido pela API passa a ser usado nas mensagens seguintes daquela conversa. Selecionar uma conversa exibe suas mensagens. |
+| RF-14 | Tratar erros na tela de chat | Em 503 ou falha de rede/tempo limite, o balão do usuário recebe status de erro e a opção "Tentar novamente", sem duplicar a mensagem e sem exibir resposta. Em 422, a interface mostra a mensagem de validação e preserva o texto digitado. Em 404 (conversa desconhecida ou de outro usuário), informa que a conversa não está mais disponível e oferece iniciar nova conversa. Nenhum erro técnico, stack trace ou corpo bruto da API é exibido. |
+| RF-15 | Preservar o histórico exibido | As mensagens exibidas de cada conversa ficam guardadas no armazenamento local do navegador e são restauradas ao recarregar a página. A interface oferece a ação "Limpar dados deste navegador", com confirmação, que apaga nome, `usuario_id` e conversas locais sem afetar o MongoDB. |
+| RNF-06 | Responsividade e usabilidade | Abaixo de 768 px de largura a tela mostra a lista de conversas ou a conversa aberta, uma de cada vez, com botão de voltar; a partir de 768 px mostra lista lateral e conversa lado a lado. O campo de mensagem permanece fixo na parte inferior e visível com o teclado virtual aberto. Não há rolagem horizontal entre 320 px e 1.920 px. Funciona nas duas últimas versões de Chrome, Edge, Firefox e Safari. |
+| RNF-07 | Acessibilidade | Todas as ações funcionam por teclado; botões só com ícone têm rótulo acessível; novas respostas são anunciadas por região `aria-live`; o contraste de texto atende WCAG 2.1 AA; a interface respeita `prefers-reduced-motion`. |
+| RNF-08 | Segurança da interface | Respostas do atendente são exibidas como texto (ou Markdown sem HTML bruto), nunca injetadas como HTML. A interface não guarda chaves nem chama OpenAI, MCP ou bancos: fala somente com a API de atendimento. Os dados guardados no navegador limitam-se a nome, `usuario_id` e mensagens; a interface avisa que eles ficam no dispositivo. |
+| RNF-09 | Executar a interface em Docker | `docker compose up --build` também inicia o serviço web, disponível em `http://localhost:3000`, que encaminha `/api/` à API de atendimento pela rede interna, sem exigir CORS no navegador. |
 
 ## Contrato HTTP do atendimento
 
@@ -93,6 +105,33 @@ Falhas ao consultar ou gravar o histórico no MongoDB são falhas de atendimento
 ```
 
 `usuario_id` deve ser estável entre solicitações do mesmo usuário; não use `nome` como chave. Ele serve para localizar e particionar o histórico, mas não comprova a identidade do solicitante. Use o UUID retornado para continuar a conversa; `conversa_id: null` abre uma nova conversa sem descartar o histórico anterior do mesmo `usuario_id`. Na resposta, `modo` identifica o modo explicitamente configurado; `openai` é o padrão e não há fallback para simulação em caso de falha. Os erros de negócio usam `{"detail":"Conversa não encontrada."}` para 404 e `{"detail":"Serviço de atendimento temporariamente indisponível."}` para 503. O 422 segue o formato de validação do FastAPI, com uma lista em `detail`.
+
+## Interface web de chat do usuário final
+
+A interface web é uma aplicação React de página única que consome o contrato HTTP acima sem alterá-lo. A experiência segue o padrão conhecido de aplicativos de mensagens instantâneas — lista de conversas, balões alinhados por autor, horário em cada mensagem, indicador de digitação e campo de envio fixo no rodapé —, com nome, cores e ícones próprios do projeto, sem reproduzir marca, logotipo ou identidade visual de terceiros.
+
+**Telas e elementos**
+
+- **Boas-vindas:** exibida quando não há nome guardado. Pede o nome, explica que as conversas ficam salvas neste navegador e cria o `usuario_id`.
+- **Lista de conversas:** cabeçalho com o nome do atendente e menu (alterar nome, limpar dados), botão "Nova conversa" e itens com título, prévia da última mensagem e horário. Estado vazio convida a iniciar a primeira conversa.
+- **Conversa:** cabeçalho com voltar (no celular), nome do atendente e status ("online" ou "digitando…"); área de mensagens com separadores de data ("Hoje", "Ontem", data); balões do usuário à direita e do atendente à esquerda, cada um com horário; status do balão do usuário ("enviando", "enviado", "erro" com "Tentar novamente"); rodapé com campo de texto de altura automática (até cinco linhas), contador quando faltarem menos de 200 caracteres e botão de envio desabilitado para texto vazio.
+- **Mensagem inicial:** uma nova conversa mostra uma saudação fixa da interface ao usuário pelo nome. Essa saudação é local, não é enviada à API e não entra no histórico do MongoDB.
+
+**Regras de interação**
+
+- Enquanto uma mensagem aguarda resposta, o envio de outra mensagem na mesma conversa fica bloqueado; o texto pode continuar sendo digitado.
+- O tempo limite do navegador para a chamada é de 120 segundos, acima da soma dos tempos limite internos da API.
+- "Tentar novamente" reenvia a mesma pergunta para a mesma conversa. Se a conversa ainda não tinha `conversa_id` (primeira mensagem falhou), o reenvio continua sem `conversa_id`.
+- A conversa só recebe o `conversa_id` devolvido pela API após uma resposta 200; uma conversa cuja primeira mensagem falhou permanece local até um envio bem-sucedido.
+- O campo `modo` da resposta não é exibido ao usuário final; quando for `simulado`, a interface mostra um aviso discreto "modo de demonstração".
+- O histórico exibido é uma cópia local. A memória usada pelo atendente continua sendo a do MongoDB (cinco interações mais recentes do usuário, entre conversas), que pode diferir do que está na tela se os dados locais forem apagados.
+
+**Endereços**
+
+| Ambiente | Interface | API usada pelo navegador |
+| --- | --- | --- |
+| Docker Compose | `http://localhost:3000` | `/api/v1/atendimentos` no mesmo endereço, encaminhado ao serviço `api` |
+| Desenvolvimento local | `http://localhost:5173` | `/api/v1/atendimentos`, encaminhado pelo servidor de desenvolvimento a `http://localhost:8000` |
 
 ## Persistência da memória conversacional
 
