@@ -25,6 +25,12 @@ interna do Compose. Os chunks persistem no volume Docker `pgvector_data`; o
 histórico de interações persiste no volume `mongodb_data`. O MongoDB, o
 PostgreSQL e o endpoint MCP não publicam portas no host.
 
+Com a interface configurada, o chat também fica disponível em
+http://localhost:3000. No modo OpenAI, informe a chave, o modelo e as três
+tarifas atuais no `.env` antes de iniciar. Para demonstração local sem serviços
+de IA externos, selecione explicitamente `IA_MODO=simulado`; a API ainda usa o
+MongoDB para persistir as interações.
+
 O Compose usa a porta de host `127.0.0.1:8000`. Para parar os serviços sem apagar
 a base:
 
@@ -78,6 +84,15 @@ e acesso à OpenAI:
 docker compose --profile tools run --rm ingestao
 docker compose up --build -d
 ```
+
+A base inclui documentos sobre a COTI Informática (`knowledge/coti-*.md`):
+localização e contato, catálogo de cursos por área, cursos em destaque com
+turmas e preços, método, regra para refazer o curso, pagamento e perguntas
+frequentes. Eles foram redigidos a partir do site oficial em dezembro de 2026;
+datas e preços mudam com frequência, então revise esses arquivos e repita a
+ingestão quando o site for atualizado. Se a ingestão falhar com
+`APIConnectionError` logo após iniciar o Docker, repita o comando: cada fonte é
+substituída atomicamente.
 
 A ingestão lê arquivos `.md` e `.txt`, divide em trechos de até 1.200 caracteres
 com sobreposição de 150 caracteres, gera embeddings em lotes e substitui os
@@ -133,6 +148,52 @@ Os testes unitários não fazem chamadas externas:
 python -m pytest -q
 ```
 
+### Interface React
+
+Requer Node.js LTS e npm. Para executar a interface com o backend local na porta
+8000, instale as dependências e inicie o servidor Vite:
+
+```powershell
+Set-Location frontend
+npm ci
+npm run dev
+```
+
+Abra http://localhost:5173. O proxy de desenvolvimento encaminha
+`/api/v1/atendimentos` para `http://localhost:8000`; `VITE_API_BASE_URL` pode
+definir outra URL base sem incluir segredos. Para executar a suíte e gerar o
+build estático:
+
+```powershell
+npm test
+npm run build
+npm run lint
+```
+
+O Compose também constrói a imagem React com Node e a serve pelo Nginx em
+http://localhost:3000. O Nginx encaminha `/api/` à API interna, com timeout de
+leitura de 120 segundos; somente a porta local da interface é publicada.
+`WEB_PORT` altera a porta local e `VITE_NOME_ATENDENTE` o nome exibido no chat.
+
+O nome, identificador aleatório do usuário e conversas são guardados no
+`localStorage` versionado do navegador (até 50 conversas e 500 mensagens por
+conversa). Esse histórico é uma cópia local e não sincroniza entre dispositivos;
+limpar os dados do navegador não apaga as interações persistidas no MongoDB. O
+modo `simulado` é identificado discretamente na interface. Respostas são sempre
+renderizadas como texto, sem interpretar HTML.
+
+#### Validação da interface
+
+- `npm test`: testes unitários de API, armazenamento e interação do chat, sem
+  chamadas à rede.
+- `npm run build`: verificação TypeScript e build Vite.
+- `npm run lint`: ESLint.
+- Verificação manual: testar as larguras 320, 360, 768, 1.280 e 1.920 px,
+  navegação por teclado, tema escuro e fluxo com `IA_MODO=simulado`; o modo
+  `openai` requer credenciais e tarifas válidas da conta. O servidor pode ser
+  iniciado também com `npm run dev -- --host 0.0.0.0` para teste em outros
+  dispositivos da rede local.
+
 Para validar as integrações reais com MongoDB e PostgreSQL/pgvector, suba a
 stack e execute:
 
@@ -153,3 +214,10 @@ docker compose --profile tests run --build --rm integration_tests
   no PostgreSQL permaneceu após reiniciar o serviço do banco.
 - A execução atual usa `openai` por padrão. A simulação fica restrita à seleção
   explícita de `IA_MODO=simulado`, usada também nos testes automatizados.
+- Interface React (dez/2026): `npm test` com 14 testes aprovados; `npm run lint`
+  e `npm run build` sem erros. Com a stack Docker em modo `openai`, o chat em
+  http://localhost:3000 e em http://localhost:5173 respondeu com dados da base
+  da COTI, manteve o `conversa_id`, restaurou o histórico após recarregar e
+  registrou custos em `ai_token_usage`. Verificado no navegador em 375 px e
+  1.280 px, nos temas claro e escuro. Ainda falta registrar as larguras 320, 768
+  e 1.920 px, a navegação só por teclado e a medição de contraste (T23 e T25).
